@@ -67,7 +67,15 @@ Todo (UI, mensajes, código de cara al usuario, commits) va en **español**.
 - Desperdicio = Consumido − Entregado.
 - **% = Desperdicio / Entregado × 100** (denominador = ENTREGADO).
 - Validación de referencia: **OP 436615 → 2,87 %** (3.672,40 − 3.570 = 102,40; 102,40/3.570).
-- Casos límite: CANTE=0 → sin cálculo; consumido<entregado → 0 %; sin filas 2A01 → sin cálculo.
+- Casos límite: CANTE=0 → sin cálculo (ver regla ANULA abajo); consumido<entregado → 0 %; sin filas 2A01 → sin cálculo.
+
+### Regla ANULA — órdenes anuladas (regla general + 2A02)
+- **Decisión de negocio:** una orden con NOTA que contiene `"ANULA*"` (anulada por error operativo: centro de costos, consumo, digitación, cantidad, "no se produce", etc.) representa **AUSENCIA de producción real**, no una observación válida de "0 % de desperdicio". Se **EXCLUYE del ponderado** (`tiene_calculo=False`, `num_ponderado`/`den_ponderado=None`, queda en "Sin cálculo") — NO se cuenta como 0 % real, porque eso diluiría el % agregado (sumaría al denominador sin sumar al numerador).
+- **Detección:** patrón `\bANULA` (con borde de palabra — sin él, "ANULA" suelto matchea dentro de palabras como "GRANULADOR", falso positivo ya detectado). Centralizado en `_nota_es_anulacion`/`_ANULACION_PATRON` (app.py), compartido por la regla general y 2A02 — no duplicar el regex.
+- **Orden de evaluación:** el gate ANULA se evalúa DENTRO del gate de datos existente (después de "sin consumo"/"CANTE=0", antes del parseo de la nota) — así el resultado no depende de que la nota además tenga o no un token `DES/DS`.
+- **`motivo="anulada"`** se conserva en el resultado aunque la orden quede sin cálculo — alimenta el badge visual **"Anulada"** (color neutro/gris del design system, NO la escala verde/ámbar/naranja) en Resultado y en el detalle de Análisis (Jinja + motor JS, en paridad).
+- **Alcance:** regla general (2A03/04/05/06/10) y 2A02. **Farma (2B/2C) NO aplica todavía** — no lee NOTA de cabecera para esta decisión (ver Pendientes).
+- Impacto medido con datos reales (25 órdenes: 17 regla general + 8 de 2A02, ene-jul 2026): 2A03 +0,038 pp, 2A04 +0,028 pp, 2A05 +0,030 pp, 2A10 +0,162 pp; 2A02 sin cambio (con CANTE=0 el denominador ya era 0, un no-op para el ponderado agregado con o sin este gate).
 
 ### Regla FARMACÉUTICO — prefijos 2B / 2C (en implementación)
 - Fuente: tablas **Kardex / KardexA / Kardexhi** (mismos campos `COD, CANT, OP_OC, DES`), consultadas con **UNION ALL** por `OP_OC` (= número de OP). El dato migra entre tablas; por eso se consultan las tres, no se predice una.
@@ -120,6 +128,7 @@ Todo (UI, mensajes, código de cara al usuario, commits) va en **español**.
 ## Pendientes / roadmap
 
 - **Farmacéutico (2B/2C):** en implementación (regla Kardex descrita arriba). Enfoque incremental: arrancar con el formato de `DES` de ejemplo e ir cubriendo variantes según pruebas.
+- **Regla ANULA en farma:** pendiente de decisión aparte. Hoy la regla ANULA (ver arriba) solo aplica a la regla general y 2A02, porque el farmacéutico no lee NOTA de cabecera (bloqueada, usa Kardex). Diagnóstico read-only confirmó que el campo `DES` de Kardex tampoco trae "ANULA" en la ventana consultada — si se decide extender la regla a farma, definir primero la fuente (¿NOTA de cabecera, aunque esté bloqueada para el cálculo normal? ¿otro campo?) antes de implementar.
 - **Refactor de escalabilidad (B5):** modularizar (blueprints), aislar capa de datos a Factory, centralizar config/auth/utilidades. Estructural: hacer aparte, sin cambiar funcionalidad, validando equivalencia.
 - **Documentación:** mantener actualizados Stack Tecnológico y Manual Técnico (dependencia `cryptography`, `clientes.dat`, estructura modular tras B5).
 - **Mejoras futuras:** servicio con usuario dedicado (no `root`); tamaño de bolsa por referencia; ajustes screen/bocas vs Colpitts/Plumatts.
@@ -130,4 +139,5 @@ Todo (UI, mensajes, código de cara al usuario, commits) va en **español**.
 
 - **OP:** orden de producción. **CANTE:** cantidad entregada (producido). **CANT1 / detalle op1:** consumo.
 - **Nota:** campo de la OP con el desperdicio (extrusión). **Concepto/DES:** texto de desperdicio en Kardex (farmacéutico).
-- **Ponderado:** `Σnum/Σden×100`. **Sin cálculo:** orden sin % (nota no parseable, CANT/CANTE=0, sin datos).
+- **Ponderado:** `Σnum/Σden×100`. **Sin cálculo:** orden sin % (nota no parseable, CANT/CANTE=0, sin datos, o **anulada** — ver regla ANULA).
+- **Anulada:** orden con NOTA "ANULA*" (error operativo). Sin cálculo por decisión de negocio (no 0 % real); badge visual neutro vía `motivo="anulada"`.

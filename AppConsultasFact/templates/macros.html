@@ -117,7 +117,7 @@
                 <td class="mono cell-2">{{ o.cabecera.FECHA_I.strftime('%Y-%m-%d') if (o.cabecera and o.cabecera.FECHA_I) else '—' }}</td>
                 <td class="num mono">{{ o.desperdicio.suma_cant1 if o.desperdicio.suma_cant1 is not none else '—' }}{% if o.desperdicio.suma_cant1 is not none and o.desperdicio.unidad %} {{ o.desperdicio.unidad }}{% endif %}</td>
                 <td class="num mono">{{ o.desperdicio.desperdicio_kg if o.desperdicio.desperdicio_kg is not none else '—' }}{% if o.desperdicio.desperdicio_kg is not none and o.desperdicio.unidad %} {{ o.desperdicio.unidad }}{% endif %}</td>
-                <td class="num">{% if o.desperdicio.porcentaje is not none %}{{ pct_badge(o.desperdicio.porcentaje) }}{% else %}<span class="cell-2">—</span>{% endif %}</td>
+                <td class="num">{% if o.desperdicio.porcentaje is not none %}{{ pct_badge(o.desperdicio.porcentaje) }}{% elif o.desperdicio.motivo == 'anulada' %}{{ badge('Anulada') }}{% else %}<span class="cell-2">—</span>{% endif %}</td>
             </tr>
             {% endfor %}
         </tbody>

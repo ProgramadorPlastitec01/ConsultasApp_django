@@ -651,19 +651,38 @@ def _parse_desperdicio_nota(nota):
 
 def _sumar_cant1_2a(cursor, op):
     """
-    Suma CANT1 del detalle (op1) para una OP, filtrando el consumo de códigos
-    que empiezan por '2A0' (2A02, 2A03, ... 2A09, incluido 2A08 de mezcla) más
-    los '2A62' (excepción, no empieza por 2A0). Devuelve (suma, n_filas). Usa
+    Suma el consumo del detalle (op1) para una OP, filtrando los códigos que
+    empiezan por '2A0' (2A02, 2A03, ... 2A09, incluido 2A08 de mezcla) más los
+    '2A62' (excepción, no empieza por 2A0). Devuelve (suma, n_filas). Usa
     parámetros para la OP.
 
     Este filtro amplio es correcto para TODOS los productos (manga, ducto,
     película, etc.): el detalle de cada orden ya contiene solo lo que esa orden
     realmente consumió, así que 2A0% + 2A62% suma exactamente su consumo.
 
-    UNIDAD: CANT1 de estos códigos está en KILOGRAMOS (kg), la misma unidad que
-    el valor de desperdicio de la NOTA (confirmado con negocio). Esta igualdad
-    de unidades es la que hace válido el % = kg desperdicio / kg consumo × 100.
-    No mezclar con CANTE de la cabecera OP, que está en metros.
+    FALLBACK POR FILA CANT1 -> CANT (verificado con datos reales, diagnóstico
+    Fase 0/1, ventana jun-jul 2026): planta a veces NO captura CANT1 en una
+    fila (queda 0/NULL) pero SÍ captura CANT; en las 344 filas donde CANT1 SÍ
+    se capturó, CANT fue IDÉNTICO a CANT1 en el 100% de los casos (0
+    excepciones) — ambos campos representan la MISMA magnitud de consumo, solo
+    que CANT1 a veces no se registra. Por eso, POR FILA: si CANT1 > 0 se usa
+    CANT1 (como siempre); si CANT1 es 0/NULL se usa CANT como respaldo. NUNCA
+    se suman ambos (serían el mismo consumo contado dos veces). Una fila con
+    ambos en 0/NULL sigue aportando 0, igual que antes.
+
+    Este mismo fallback (mismo criterio POR FILA, verificado por separado con
+    su propia evidencia) se replicó también en _sumar_cant1_patron para la
+    mezcla 2A01% del compuesto 2A02, desde Fase 3 — ver esa función para el
+    detalle de esa verificación (inicialmente se había descartado ahí por la
+    coincidencia CANT==CANTE en las 5 órdenes huérfanas, hasta confirmar con
+    un diagnóstico más amplio que esa coincidencia es el comportamiento típico
+    del proceso, no un indicio de dato falso). Farma (Kardex) no aplica: usa
+    CANT directamente, sin CANT1.
+
+    UNIDAD: CANT1/CANT de estos códigos está en KILOGRAMOS (kg), la misma
+    unidad que el valor de desperdicio de la NOTA (confirmado con negocio).
+    Esta igualdad de unidades es la que hace válido el % = kg desperdicio / kg
+    consumo × 100. No mezclar con CANTE de la cabecera OP, que está en metros.
     """
     sql = (
         "SELECT OP, COD, CANT, CMP, DOC, LOTE, CANT1 FROM op1 "
@@ -672,26 +691,55 @@ def _sumar_cant1_2a(cursor, op):
     filas = _fetch_dicts(cursor, sql, [op])
     suma = 0
     for f in filas:
-        valor = f.get("CANT1")
-        if valor is not None:
-            suma += valor
+        cant1 = f.get("CANT1")
+        if cant1 is not None and cant1 > 0:
+            suma += cant1
+            continue
+        cant = f.get("CANT")
+        if cant is not None:
+            suma += cant
     return suma, len(filas)
 
 
 def _sumar_cant1_patron(cursor, op, patron):
     """
-    Suma CANT1 del detalle (op1) de una OP para un ÚNICO patrón LIKE de COD.
-    Parametrizada: marcadores para la OP y para el patrón (nada concatenado).
-    Devuelve (suma, n_filas). La usan las reglas que necesitan un consumo
-    distinto del general (p. ej. el compuesto 2A02 con la mezcla 2A01%).
+    Suma el consumo del detalle (op1) de una OP para un ÚNICO patrón LIKE de
+    COD. Parametrizada: marcadores para la OP y para el patrón (nada
+    concatenado). Devuelve (suma, n_filas). Hoy la usa SOLO el compuesto 2A02
+    con la mezcla 2A01% (ver REGLAS_DESPERDICIO_POR_PRODUCTO / llamador único
+    en _consultar_ordenes) — es una función DISTINTA de _sumar_cant1_2a (no
+    comparten código; cada una tiene su propio SQL), aunque desde Fase 3
+    replican el MISMO criterio de fallback.
+
+    FALLBACK POR FILA CANT1 -> CANT (mismo criterio que _sumar_cant1_2a,
+    verificado AQUÍ por separado, no asumido): diagnóstico read-only sobre
+    1054 filas 2A01 de órdenes 2A02 con CANT1>0 (ene-jul 2026) confirmó
+    CANT == CANT1 exacto en 1046/1046 filas "normales genuinas" (100%) — las
+    8 diferencias observadas son, sin excepción, las 8 órdenes ANULADA ya
+    conocidas (Fase 2), donde CANT1>0 pero CANT=0 (no activan este fallback,
+    que solo entra cuando CANT1<=0). Mismo estándar de evidencia que motivó
+    el fallback de la regla general, y respaldado por conocimiento de
+    negocio: en un proceso de mezcla/peletizado el desperdicio suele ser bajo
+    o nulo, por eso el hallazgo previo "CANT==CANTE en las órdenes con
+    CANT1=0" no es un indicio de dato falso sino el comportamiento típico del
+    proceso (ver diagnóstico read-only correspondiente).
+
+    Las 8 órdenes ANULADA NO llegan a depender de este fallback para su
+    clasificación: el gate ANULA en _calcular_desperdicio_2a02 corta por
+    CANTE<=0 (independiente del consumo de mezcla) ANTES de usar `suma` en
+    cualquier cálculo — ver ese gate para el detalle.
     """
-    sql = "SELECT CANT1 FROM op1 WHERE OP = ? AND COD LIKE ?"
+    sql = "SELECT CANT, CANT1 FROM op1 WHERE OP = ? AND COD LIKE ?"
     filas = _fetch_dicts(cursor, sql, [op, patron])
     suma = 0
     for f in filas:
-        valor = f.get("CANT1")
-        if valor is not None:
-            suma += valor
+        cant1 = f.get("CANT1")
+        if cant1 is not None and cant1 > 0:
+            suma += cant1
+            continue
+        cant = f.get("CANT")
+        if cant is not None:
+            suma += cant
     return suma, len(filas)
 
 
@@ -869,6 +917,22 @@ def _nota_valor_es_dimension(nota):
     return bool(_DIMENSION_PEGADA_PATRON.search(str(nota)))
 
 
+# Detecta si la nota marca la orden como ANULADA (cancelada/no producida).
+# Patrón COMPARTIDO entre la regla GENERAL (ver _calcular_desperdicio) y el
+# compuesto 2A02 (ver _calcular_desperdicio_2a02) — un solo lugar, verificado
+# con datos reales (diagnóstico read-only, 229 órdenes ene-jul 2026: 0
+# conflictos con un patrón de desperdicio parseable en la misma nota). "\b"
+# es OBLIGATORIO: sin borde de palabra, "ANULA" suelto matchea dentro de
+# palabras como "GRANULADOR" (falso positivo detectado y descartado en ese
+# mismo diagnóstico).
+_ANULACION_PATRON = re.compile(r"\bANULA", re.IGNORECASE)
+
+
+def _nota_es_anulacion(nota):
+    """True si `nota` marca la orden como anulada (ver _ANULACION_PATRON)."""
+    return bool(_ANULACION_PATRON.search(str(nota or "")))
+
+
 def _calcular_desperdicio(nota, suma_cant1, n_filas_2a):
     """
     Regla GENERAL de cálculo del porcentaje de desperdicio:
@@ -888,8 +952,24 @@ def _calcular_desperdicio(nota, suma_cant1, n_filas_2a):
     CLASIFICACIÓN (confirmada con negocio; revierte parcialmente M2), en este
     ORDEN EXACTO:
       - Sin consumo real (suma_cant1 <= 0): SIN CÁLCULO — hueco de dato, no
-        importa la nota (ni vacía ni con texto cambia esto).
+        importa la nota (ni vacía ni con texto cambia esto). Este gate sigue
+        siendo el PRIMERO, antes que cualquier lectura de la nota.
       - Con consumo > 0:
+        (anulada) la nota marca la orden como ANULADA (_nota_es_anulacion,
+            patrón _ANULACION_PATRON COMPARTIDO con la regla 2A02) -> SIN
+            CÁLCULO explícito (alerta="Orden anulada — excluida del
+            cálculo"), motivo="anulada" (se conserva para el badge visual,
+            aunque la orden quede sin cálculo). Se evalúa AQUÍ, ANTES que
+            (a)/(c)/(d)/(e)/(b), para que la detección NO dependa de que la
+            nota además tenga o no un token DES/DS: verificado con datos
+            reales (diagnóstico read-only, 229 órdenes con "ANULA" ene-jul
+            2026, 0 conflictos con un patrón de desperdicio parseable en la
+            misma nota) — protección explícita para el caso futuro "DES X
+            ### ... ANULADA", que de otro modo caería en (d) y calcularía un
+            % sobre una orden anulada. Una orden anulada es AUSENCIA de
+            producción real, no una observación de "0% desperdicio": se
+            excluye del ponderado en vez de diluirlo (revierte la Fase 2, que
+            la trataba como 0% real).
         (a) nota vacía/solo espacios -> 0% REAL: hubo producción, no se
             registró desperdicio.
         (c) el valor pegado a DES/DS es una DIMENSIÓN ("150*16.5") -> 0% REAL:
@@ -921,10 +1001,22 @@ def _calcular_desperdicio(nota, suma_cant1, n_filas_2a):
         "alerta": None,
         "num_ponderado": None,
         "den_ponderado": None,
+        "motivo": None,
     }
 
     if n_filas_2a == 0 or suma_f <= 0:
         resultado["alerta"] = "Sin consumo (2A0/2A62) para calcular"
+        return resultado
+
+    if _nota_es_anulacion(nota):
+        # (anulada) SIN CÁLCULO explícito, evaluado ANTES del resto de la
+        # nota: una orden anulada representa AUSENCIA de producción real, no
+        # una observación válida de "0% desperdicio" -- se excluye del
+        # ponderado (den_ponderado=None) en vez de diluirlo con den=consumo y
+        # num=0. `motivo` se conserva (no es None) para el badge informativo
+        # "Anulada" en la UI, aunque la orden quede sin cálculo.
+        resultado["alerta"] = "Orden anulada — excluida del cálculo"
+        resultado["motivo"] = "anulada"
         return resultado
 
     if nota_vacia:
@@ -1017,10 +1109,11 @@ def _regla_nota(ctx):
     return res
 
 
-def _calcular_desperdicio_2a02(entregado, suma_2a01, n_filas_2a01):
+def _calcular_desperdicio_2a02(entregado, suma_2a01, n_filas_2a01, nota=None):
     """
-    Regla del COMPUESTO de mezcla/peletizado (prefijo 2A02). NO lee la nota:
-    el desperdicio se obtiene por DIFERENCIA entre consumo y producción.
+    Regla del COMPUESTO de mezcla/peletizado (prefijo 2A02). El desperdicio se
+    obtiene por DIFERENCIA entre consumo y producción (NO lee la nota para
+    ese cálculo):
 
         entregado (producido) = CANTE de la cabecera OP (kg).
         consumido             = Σ CANT1 del detalle op1 con COD LIKE '2A01%'
@@ -1031,12 +1124,16 @@ def _calcular_desperdicio_2a02(entregado, suma_2a01, n_filas_2a01):
     Validación de referencia (OP 436615): entregado 3570, consumido 3672.40 ->
     desperdicio 102.40 -> 102.40/3570*100 = 2.87% (NO 2.79%, que sería sobre lo
     consumido; el denominador es lo ENTREGADO).
+
+    ÚNICA excepción donde SÍ se mira la nota: dentro del caso CANTE=0 (ver
+    abajo), como condición ADICIONAL — nunca reemplaza el gate CANTE=0, ni se
+    usa en ningún otro caso (consumido<entregado, sin filas 2A01, CANTE>0).
     """
     consumido = float(suma_2a01) if suma_2a01 is not None else 0.0
     ent = float(entregado) if entregado is not None else 0.0
 
     resultado = {
-        "valor_nota": None,          # esta regla NO usa la nota
+        "valor_nota": None,          # esta regla NO usa la nota para el cálculo
         "suma_cant1": suma_2a01,     # consumo relevante = mezcla 2A01
         "porcentaje": None,
         "alerta": None,
@@ -1046,14 +1143,32 @@ def _calcular_desperdicio_2a02(entregado, suma_2a01, n_filas_2a01):
         "unidad": "KG",
         "num_ponderado": None,
         "den_ponderado": None,
+        "motivo": None,
     }
     # Orden 2A02 sin filas 2A01 (consumido = 0): no forzar un número.
     if n_filas_2a01 == 0 or consumido <= 0:
         resultado["alerta"] = "Sin consumo de mezcla (2A01) para calcular"
         return resultado
-    # Entregado (CANTE) = 0: no dividir (mismo criterio que la división por
-    # cero de la regla general).
+    # Entregado (CANTE) = 0: verificado con datos reales (diagnóstico read-only,
+    # 1047 órdenes ene-jul 2026) que las 8 órdenes en esta condición son TODAS
+    # anulaciones por error de captura ("ANULADA ERROR ..."), nunca casos sin
+    # anotar. Por eso, DENTRO de este gate (no lo reemplaza), se distingue con
+    # _nota_es_anulacion (patrón centralizado _ANULACION_PATRON, compartido
+    # con la regla general — ver _calcular_desperdicio):
+    #   - nota menciona anulación ("ANULA...") -> SIN CÁLCULO explícito: la
+    #     orden se anuló, no hubo producción real que evaluar -- se EXCLUYE
+    #     del ponderado (no se cuenta como calculada, revierte la Fase 2 que
+    #     la trataba como 0% real). `motivo="anulada"` se conserva para el
+    #     badge visual "Anulada" en la UI.
+    #   - cualquier otro caso (nota vacía, sin "ANULA", u otro texto) -> SIGUE
+    #     "sin cálculo" (comportamiento actual, sin cambios): decisión
+    #     CONSERVADORA a propósito, para no forzar un 0% ante un caso de
+    #     CANTE=0 no visto/no verificado todavía.
     if ent <= 0:
+        if _nota_es_anulacion(nota):
+            resultado["alerta"] = "Orden anulada — excluida del cálculo"
+            resultado["motivo"] = "anulada"
+            return resultado
         resultado["alerta"] = "Sin cantidad entregada (CANTE) para calcular"
         return resultado
 
@@ -1073,9 +1188,14 @@ def _calcular_desperdicio_2a02(entregado, suma_2a01, n_filas_2a01):
 
 
 def _regla_compuesto_2a01(ctx):
-    """Adapta la regla del compuesto (2A02) al contrato de contexto."""
+    """
+    Adapta la regla del compuesto (2A02) al contrato de contexto. `nota` ya
+    viene en ctx (armado una sola vez para todas las reglas en
+    _calcular_desperdicio_producto) — aquí se extrae SOLO para el caso
+    CANTE=0 (ver _calcular_desperdicio_2a02), no cambia el resto de la regla.
+    """
     return _calcular_desperdicio_2a02(ctx.get("cante"), ctx.get("suma_2a01"),
-                                      ctx.get("n_filas_2a01"))
+                                      ctx.get("n_filas_2a01"), ctx.get("nota"))
 
 
 def _calcular_desperdicio_farmaceutico(num_kardex, den_kardex, n_filas_des,
@@ -1193,13 +1313,38 @@ def _calcular_desperdicio_producto(cod, nota, suma_cant1, n_filas_2a,
     return regla(ctx)
 
 
-def _consultar_ordenes(form):
+# Producto EXCLUIDO por decisión de negocio (Rodrigo, Administración de
+# Producción): "PP FILM" (prefijo 2A10) nunca consume kg medibles en este
+# proceso — el consumo es siempre 0, por lo que la orden no aporta ninguna
+# señal real de desperdicio. Se oculta POR COMPLETO de toda vista/export
+# (Resultado, Análisis, Resumen, 4 contadores, Excel, PDF); la ÚNICA
+# excepción es /diagnostico (ver `excluir_productos` en _consultar_ordenes),
+# que debe seguir mostrándolas para trazabilidad de qué se excluye y por qué.
+# El filtro es SOLO por nombre "FILM" (case-insensitive) Y prefijo 2A10 a la
+# vez — otros prefijos que compartan la palabra "FILM" en el nombre NO se
+# ven afectados.
+def _es_pp_film_2a10(cod, nom):
+    """True si la orden es "PP FILM" (2A10) — excluida por decisión de negocio."""
+    cod_txt = str(cod or "").strip().upper()
+    if not cod_txt.startswith("2A10"):
+        return False
+    return "FILM" in str(nom or "").upper()
+
+
+def _consultar_ordenes(form, excluir_productos=True):
     """
     Ejecuta las consultas de cabecera (según el modo del filtro) y detalle, y
     devuelve los resultados agrupados por número de orden (OP).
 
     Usa siempre consultas parametrizadas. Lanza ValueError si el filtro es
     inválido y pyodbc.Error si falla la base de datos.
+
+    `excluir_productos`: si es True (default), quita "PP FILM" (2A10, ver
+    _es_pp_film_2a10) de `cabecera_filas` ANTES de traer detalle/calcular —
+    el punto más temprano posible del pipeline, para que la orden excluida
+    nunca dispare consultas de detalle ni entre a ninguna clasificación.
+    /diagnostico pasa `excluir_productos=False` (única excepción) para
+    seguir viéndolas, con trazabilidad de qué se excluye y por qué.
     """
     condicion, params_cabecera, _ = _construir_filtro(form)
 
@@ -1210,6 +1355,12 @@ def _consultar_ordenes(form):
         conn = get_connection()
         cursor = conn.cursor()
         cabecera_filas = _fetch_dicts(cursor, sql_cabecera, params_cabecera)
+
+        if excluir_productos:
+            cabecera_filas = [
+                fila for fila in cabecera_filas
+                if not _es_pp_film_2a10(fila.get("COD"), fila.get("NOM"))
+            ]
 
         # El detalle (op1) se trae para las órdenes encontradas en la cabecera.
         ops = [fila["OP"] for fila in cabecera_filas]
@@ -1892,6 +2043,10 @@ def _ordenes_data_json(ordenes):
     diferencia de las reglas 2A02/kardex que ya normalizan. `tojson`/`json`
     NO sabe serializar Decimal, así que aquí se fuerza float() a los 4 campos
     numéricos (ninguno debe llegar nunca como Decimal al HTML).
+
+    `motivo` (p. ej. "anulada") se agrega tal cual para que el JS pueda
+    mostrar el mismo badge informativo "Anulada" que el render inicial
+    (Jinja), en paridad — ver detalleGrupoHtml/pctBadgeHtml.
     """
     def _num(v):
         return float(v) if v is not None else None
@@ -1926,6 +2081,7 @@ def _ordenes_data_json(ordenes):
             "suma_cant1": _num(desp.get("suma_cant1")),
             "desperdicio_kg": _num(desp.get("desperdicio_kg")),
             "unidad": desp.get("unidad"),
+            "motivo": desp.get("motivo"),
         })
     return datos
 
@@ -2445,13 +2601,42 @@ def _diagnostico_bucket_nota(cab, desp):
     return "b"
 
 
-def _generar_diagnostico(ordenes, filtro):
+def _diagnostico_2a01_cant(cursor, ops):
     """
-    Arma el reporte de texto de los 3 bloques a partir de `ordenes`, el
+    SOLO para el Bloque 4 del diagnóstico (2A02): trae CANT (no solo CANT1,
+    que es lo único que usa el cálculo real vía _sumar_cant1_patron) de las
+    filas de mezcla 2A01% para las órdenes 2A02 dadas, para poder comparar
+    Σ(2A01 CANT) contra CANTE (ver 4.4). Solo lectura, parametrizada (marcador
+    por cada OP); el patrón '2A01%' va fijo en el SQL (no es entrada de
+    usuario). No la usa el cálculo real ni cambia ningún resultado existente.
+    Devuelve {OP: [filas]}.
+    """
+    if not ops:
+        return {}
+    marcadores = ", ".join(["?"] * len(ops))
+    sql = (
+        f"SELECT OP, COD, CANT, CANT1 FROM op1 "
+        f"WHERE OP IN ({marcadores}) AND COD LIKE '2A01%'"
+    )
+    filas = _fetch_dicts(cursor, sql, ops)
+    por_op = {}
+    for f in filas:
+        por_op.setdefault(f["OP"], []).append(f)
+    return por_op
+
+
+def _generar_diagnostico(ordenes, filtro, detalle_2a01_cant=None):
+    """
+    Arma el reporte de texto de los bloques a partir de `ordenes`, el
     resultado YA calculado por _consultar_ordenes (mismas reglas, mismo
     desperdicio por orden que ve la vista real). Reporte puramente
     informativo — nadie más debe consumir este texto para calcular nada.
+
+    `detalle_2a01_cant` (opcional): {OP: [filas 2A01 con CANT]} de
+    _diagnostico_2a01_cant, solo para el Bloque 4 (2A02). Si no se provee, el
+    4.4 simplemente reporta 0 casos en vez de fallar.
     """
+    detalle_2a01_cant = detalle_2a01_cant or {}
     lineas = []
 
     def out(s=""):
@@ -2611,6 +2796,165 @@ def _generar_diagnostico(ordenes, filtro):
         "COD de esas filas no es directamente comparable al 'producto→consume' "
         "de op1 — se reporta igual como evidencia cruda, pero hace falta "
         "criterio de negocio adicional antes de usarlo para diseñar la regla.")
+    out()
+
+    # --- BLOQUE 4: diagnóstico CANT1=0 / CANT>0 (candidatas a fallback) ----
+    # Puramente informativo: NO cambia _calcular_desperdicio, ninguna regla,
+    # el ponderado ni la clasificación de las 4 categorías. Instrumenta el
+    # caso "CANT1=0 pero CANT>0" para decidir, en un paso futuro aparte, si
+    # conviene un fallback de consumo y si debe ser por fila o por orden.
+    out("-" * 78)
+    out("BLOQUE 4 — Diagnóstico CANT1=0 / CANT>0 (candidatas a fallback de consumo)")
+    out("-" * 78)
+
+    # 4.1 — caracterización de filas de detalle (filtro general 2A0%/2A62%,
+    # ya traído en orden["detalle"] por _consultar_ordenes para TODAS las
+    # órdenes del resultado, sean de la regla que sean).
+    n_normal = n_candidatas = n_ambos_cero = 0
+    candidatas_4_1 = []
+    for orden in ordenes:
+        for fila in orden.get("detalle") or []:
+            cant1 = fila.get("CANT1")
+            cant = fila.get("CANT")
+            cant1_val = float(cant1) if cant1 is not None else 0.0
+            cant_val = float(cant) if cant is not None else 0.0
+            if cant1_val > 0:
+                n_normal += 1
+            elif cant_val > 0:
+                n_candidatas += 1
+                candidatas_4_1.append((orden["op"], fila.get("COD"), cant1, cant))
+            else:
+                n_ambos_cero += 1
+    out("4.1 — Filas de detalle op1 (filtro consumo general 2A0%/2A62%):")
+    out(f"  CANT1 > 0 (normal): {n_normal}")
+    out(f"  CANT1 = 0/NULL y CANT > 0 (candidatas a fallback): {n_candidatas}")
+    out(f"  Ambos 0/NULL: {n_ambos_cero}")
+    if candidatas_4_1:
+        out("  Detalle de candidatas (hasta 20):")
+        for op, cod, cant1, cant in candidatas_4_1[:20]:
+            out(f"    OP {op!s:>8}  COD {cod!s:<14}  CANT1={cant1!r}  CANT={cant!r}")
+        if len(candidatas_4_1) > 20:
+            out(f"    ... ({len(candidatas_4_1) - 20} más)")
+    out()
+
+    # 4.2 — órdenes de regla GENERAL (nota) "sin cálculo" SOLO por
+    # Σ CANT1 = 0 con Σ CANT > 0. Clasificación de la nota (parsea / vacía /
+    # caso (e)) reutiliza las MISMAS funciones que _calcular_desperdicio, sin
+    # reevaluar ni cambiar el resultado real de la orden.
+    ops_4_2 = []
+    n_darian_real = n_darian_0 = n_seguirian_sin = 0
+    for orden in ordenes:
+        d = orden.get("desperdicio") or {}
+        if d.get("metodo") != "nota" or d.get("porcentaje") is not None:
+            continue
+        suma_cant1 = float(d.get("suma_cant1") or 0.0)
+        if suma_cant1 > 0:
+            continue
+        suma_cant = sum(
+            float(f.get("CANT")) for f in (orden.get("detalle") or [])
+            if f.get("CANT") is not None
+        )
+        if suma_cant <= 0:
+            continue  # sigue siendo hueco de dato real (cubo c), no aplica
+        cab = orden.get("cabecera") or {}
+        nota = cab.get("NOTA")
+        nota_vacia = nota is None or not str(nota).strip()
+        if nota_vacia:
+            clasif = "0% real (nota vacía)"
+            n_darian_0 += 1
+        elif _nota_valor_es_dimension(nota):
+            clasif = "0% real (dimensión pegada)"
+            n_darian_0 += 1
+        else:
+            valor = _parse_desperdicio_nota(nota)
+            if valor is not None:
+                clasif = f"% real = {round(float(valor) / suma_cant * 100, 2)}%"
+                n_darian_real += 1
+            elif _nota_tiene_token_desperdicio(nota):
+                clasif = "seguiría SIN CÁLCULO (caso e, formato no reconocido)"
+                n_seguirian_sin += 1
+            else:
+                clasif = "0% real (texto sin token DES/DS)"
+                n_darian_0 += 1
+        ops_4_2.append((orden["op"], cab.get("COD"), d.get("suma_cant1"), suma_cant, nota, clasif))
+
+    out("4.2 — Órdenes de REGLA GENERAL 'sin cálculo' SOLO porque Σ CANT1 = 0 (Σ CANT > 0):")
+    out(f"  Total: {len(ops_4_2)} orden(es) pasarían a tener cálculo si se usara Σ CANT como fallback")
+    out(f"    -> con % real (nota parsea): {n_darian_real}")
+    out(f"    -> con 0% real (nota vacía/sin token): {n_darian_0}")
+    out(f"    -> seguirían sin cálculo (caso e): {n_seguirian_sin}")
+    if ops_4_2:
+        out("  Detalle (hasta 20):")
+        for op, cod, sc1, sc, nota, clasif in ops_4_2[:20]:
+            out(f"    OP {op!s:>8}  COD {cod!s:<14}  ΣCANT1={sc1!r}  ΣCANT={sc!r}  NOTA={nota!r}  -> {clasif}")
+        if len(ops_4_2) > 20:
+            out(f"    ... ({len(ops_4_2) - 20} más)")
+    out()
+
+    # 4.3 — órdenes MIXTAS: misma orden con filas normales (CANT1>0) Y filas
+    # candidatas (CANT1=0/CANT>0). Si existen, el fallback (si se implementa
+    # más adelante) tendría que ser POR FILA, no por orden completa.
+    mixtas = []
+    for orden in ordenes:
+        tiene_normal = tiene_candidata = False
+        for fila in orden.get("detalle") or []:
+            cant1 = fila.get("CANT1")
+            cant = fila.get("CANT")
+            cant1_val = float(cant1) if cant1 is not None else 0.0
+            cant_val = float(cant) if cant is not None else 0.0
+            if cant1_val > 0:
+                tiene_normal = True
+            elif cant_val > 0:
+                tiene_candidata = True
+        if tiene_normal and tiene_candidata:
+            cab = orden.get("cabecera") or {}
+            mixtas.append((orden["op"], cab.get("COD")))
+    out("4.3 — Órdenes MIXTAS (misma orden con filas normales y filas candidatas):")
+    out(f"  Total: {len(mixtas)} orden(es) mixtas")
+    if mixtas:
+        out("  (el fallback, de implementarse, debería ser POR FILA, no por orden)")
+        for op, cod in mixtas[:20]:
+            out(f"    OP {op!s:>8}  COD {cod!s:<14}")
+        if len(mixtas) > 20:
+            out(f"    ... ({len(mixtas) - 20} más)")
+    out()
+
+    # 4.4 — 2A02: señal de 0% falso. Σ(2A01 CANT1)=0 pero Σ(2A01 CANT)>0.
+    # `detalle_2a01_cant` viene de una consulta APARTE (_diagnostico_2a01_cant,
+    # solo para este bloque) porque el cálculo real de 2A02 solo trae CANT1.
+    casos_4_4 = []
+    n_exactos = 0
+    for orden in ordenes:
+        d = orden.get("desperdicio") or {}
+        if d.get("metodo") != "diferencia":
+            continue
+        suma_cant1_2a01 = float(d.get("suma_cant1") or 0.0)
+        if suma_cant1_2a01 > 0:
+            continue
+        filas_2a01 = detalle_2a01_cant.get(orden["op"], [])
+        suma_cant_2a01 = sum(
+            float(f.get("CANT")) for f in filas_2a01 if f.get("CANT") is not None
+        )
+        if suma_cant_2a01 <= 0:
+            continue
+        cante = d.get("entregado")
+        cante_val = float(cante) if cante is not None else 0.0
+        exacto = cante_val > 0 and abs(suma_cant_2a01 - cante_val) < 0.01
+        if exacto:
+            n_exactos += 1
+        casos_4_4.append((orden["op"], cante, suma_cant_2a01, exacto))
+
+    out("4.4 — 2A02: señal de 0% falso (Σ(2A01 CANT1)=0 pero Σ(2A01 CANT)>0):")
+    out(f"  Total: {len(casos_4_4)} orden(es) 2A02 en esta condición")
+    if casos_4_4:
+        for op, cante, suma_cant, exacto in casos_4_4:
+            marca = "== CANTE (EXACTO)" if exacto else "≠ CANTE"
+            out(f"    OP {op!s:>8}  CANTE={cante!r}  Σ(2A01 CANT)={suma_cant}  {marca}")
+        out(f"  -> {n_exactos}/{len(casos_4_4)} orden(es) tienen Σ(2A01 CANT) == CANTE")
+        if n_exactos >= len(casos_4_4) * 0.8:
+            out("  CONCLUSIÓN: CANT ≈ CANTE en casi todas estas órdenes -> CANT NO sirve")
+            out("  como consumo real de mezcla (solo repetiría lo entregado); 2A02 debe")
+            out("  seguir sin cálculo en estos casos, NO aplicar fallback aquí.")
     out("=" * 78)
 
     return "\n".join(lineas)
@@ -2636,14 +2980,38 @@ def diagnostico():
             "/ordenes-produccion/consultar — solo lectura, no cambia nada."
         ), 200, {"Content-Type": "text/plain; charset=utf-8"}
     try:
-        ordenes = _consultar_ordenes(request.args)
+        # excluir_productos=False: ÚNICA excepción a la exclusión de "PP
+        # FILM" (2A10, ver _es_pp_film_2a10) — el diagnóstico debe seguir
+        # mostrándolas, para trazabilidad de qué se excluye en las demás
+        # vistas y por qué.
+        ordenes = _consultar_ordenes(request.args, excluir_productos=False)
     except ValueError as exc:
         return f"Filtro inválido: {exc}", 400
     except Exception as exc:
         return f"Error al consultar la base de datos: {exc}", 500
 
+    # Bloque 4.4 (2A02) necesita CANT (no solo CANT1) de las filas 2A01% —
+    # una consulta APARTE, de solo lectura, exclusiva de diagnóstico (el
+    # cálculo real de 2A02 nunca trae CANT, ver _sumar_cant1_patron). Si
+    # falla, el reporte igual se genera (4.4 sale en 0), no debe tumbar
+    # /diagnostico.
+    detalle_2a01_cant = {}
+    ops_2a02 = [o["op"] for o in ordenes if (o.get("desperdicio") or {}).get("metodo") == "diferencia"]
+    if ops_2a02:
+        conn = None
+        try:
+            conn = get_connection()
+            cursor = conn.cursor()
+            detalle_2a01_cant = _diagnostico_2a01_cant(cursor, ops_2a02)
+            cursor.close()
+        except Exception:
+            detalle_2a01_cant = {}
+        finally:
+            if conn is not None:
+                conn.close()
+
     filtro = _extraer_filtro(request.args)
-    reporte = _generar_diagnostico(ordenes, filtro)
+    reporte = _generar_diagnostico(ordenes, filtro, detalle_2a01_cant)
     return Response(reporte, mimetype="text/plain; charset=utf-8")
 
 

@@ -156,6 +156,7 @@
                 </div>
                 <div>
                     {% if d.porcentaje is not none %}{{ ui.pct_badge(d.porcentaje) }}
+                    {% elif d.motivo == 'anulada' %}<span class="badge neutral">Anulada</span>
                     {% else %}<span class="badge neutral">Sin %</span>{% endif %}
                 </div>
             </div>
@@ -822,13 +823,19 @@
             const unidadTxt = o.unidad ? ' ' + o.unidad : '';
             const consumo = (o.suma_cant1 != null) ? (o.suma_cant1 + unidadTxt) : '—';
             const desperdicio = (o.desperdicio_kg != null) ? (o.desperdicio_kg + unidadTxt) : '—';
+            // Orden anulada sin cálculo: badge informativo "Anulada" (neutro,
+            // NO la escala verde/amber/naranja) en paridad con
+            // ui.detalle_grupo (macros.html) y el card de Resultado.
+            const pctCell = (o.pct != null) ? pctBadgeHtml(o.pct)
+                : (o.motivo === 'anulada') ? '<span class="badge neutral">Anulada</span>'
+                : pctBadgeHtml(null);
             return `<tr>
                 <td class="mono">${o.op}</td>
                 <td>${escapeHtml(o.nombre) || '—'}</td>
                 <td class="mono cell-2">${o.fecha || '—'}</td>
                 <td class="num mono">${escapeHtml(consumo)}</td>
                 <td class="num mono">${escapeHtml(desperdicio)}</td>
-                <td class="num">${pctBadgeHtml(o.pct)}</td>
+                <td class="num">${pctCell}</td>
             </tr>`;
         }).join('');
         return `<div class="acc-inner"><table class="sub">
