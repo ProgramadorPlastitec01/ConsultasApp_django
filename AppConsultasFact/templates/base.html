@@ -44,6 +44,7 @@
     <div class="nav-label">Administración</div>
     <a class="nav-item {{ 'active' if p.startswith('/admin/usuarios') }}" href="{{ url_for('admin_usuarios') }}">{{ ui.icon('usuarios') }}Usuarios</a>
     <a class="nav-item {{ 'active' if p.startswith('/admin/clientes') }}" href="{{ url_for('admin_clientes') }}">{{ ui.icon('clientes') }}Clientes</a>
+    <a class="nav-item {{ 'active' if p.startswith('/admin/usos') }}" href="{{ url_for('admin_usos') }}">{{ ui.icon('caja') }}Usos (2A10)</a>
     {% endif %}
 
 

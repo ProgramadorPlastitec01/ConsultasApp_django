@@ -29,6 +29,13 @@ from clientes import (
     modificar_clientes,
     normalizar_clientes,
 )
+from usos import (
+    UsosError,
+    cargar_usos,
+    modificar_usos,
+    obtener_uso,
+    sufijo_codigo,
+)
 
 # Cargar variables de entorno desde .env
 load_dotenv()
@@ -330,6 +337,92 @@ def _render_admin_clientes(error=None, mensaje=None):
     )
 
 
+# --- Gestión del mapeo código (2A10) -> uso/detalle (solo admin) ---
+# Espejo de la gestión de clientes, pero SIN cifrado (usos.json, no es dato
+# sensible). Todas las rutas exigen rol admin en el BACKEND.
+
+@app.route("/admin/usos")
+@admin_required
+def admin_usos():
+    """Lista el mapeo código->uso y ofrece agregar/quitar."""
+    return _render_admin_usos()
+
+
+@app.route("/admin/usos/guardar", methods=["POST"])
+@admin_required
+def admin_usos_guardar():
+    """Crea o edita (upsert por sufijo de 4 dígitos) una entrada de uso."""
+    codigo = (request.form.get("codigo") or "").strip()
+    uso = (request.form.get("uso") or "").strip()
+    detalle = (request.form.get("detalle") or "").strip()
+
+    error = None
+    if not re.fullmatch(r"\d{4}", codigo):
+        error = "El código debe ser exactamente 4 dígitos (ej. 8047)."
+    elif not uso:
+        error = "El texto de uso es obligatorio."
+    if error:
+        return _render_admin_usos(error=error), 400
+
+    def _mutar(datos):
+        datos[codigo] = {"uso": uso, "detalle": detalle or None}
+
+    try:
+        modificar_usos(_mutar)
+    except UsosError as exc:
+        return _render_admin_usos(error=str(exc)), 500
+
+    return _render_admin_usos(mensaje=f"Uso de '{codigo}' guardado.")
+
+
+@app.route("/admin/usos/eliminar", methods=["POST"])
+@admin_required
+def admin_usos_eliminar():
+    """Quita una entrada de uso."""
+    codigo = (request.form.get("codigo") or "").strip()
+
+    def _mutar(datos):
+        if codigo not in datos:
+            raise ValueError(f"El código '{codigo}' no tiene uso registrado.")
+        del datos[codigo]
+
+    try:
+        modificar_usos(_mutar)
+    except ValueError as exc:
+        return _render_admin_usos(error=str(exc)), 400
+    except UsosError as exc:
+        return _render_admin_usos(error=str(exc)), 500
+
+    return _render_admin_usos(mensaje=f"Uso de '{codigo}' eliminado.")
+
+
+def _render_admin_usos(error=None, mensaje=None):
+    """
+    Renderiza la gestión de usos con el mapeo actualizado. Si usos.json no es
+    legible, muestra el error y una lista vacía sin romper la página.
+    """
+    lista = []
+    error_carga = None
+    try:
+        datos = cargar_usos()
+        lista = sorted(
+            (
+                {"codigo": codigo, "uso": registro.get("uso") or "",
+                 "detalle": registro.get("detalle") or ""}
+                for codigo, registro in datos.items()
+            ),
+            key=lambda x: x["codigo"],
+        )
+    except UsosError as exc:
+        error_carga = str(exc)
+    return render_template(
+        "admin_usos.html",
+        usos=lista,
+        error=error or error_carga,
+        mensaje=mensaje,
+    )
+
+
 # --- Configuración de la base de datos (leída desde .env) ---
 DB_HOST = os.getenv("DB_HOST", "localhost")
 DB_PORT = os.getenv("DB_PORT", "1433")
@@ -464,6 +557,19 @@ COLUMN_LABELS = {
 def _label_filter(col):
     """Filtro Jinja: devuelve el alias legible de una columna."""
     return COLUMN_LABELS.get(col, col)
+
+
+def _uso_de_producto(codigo_completo):
+    """
+    Global Jinja: resuelve el uso de un código completo (vía obtener_uso,
+    usos.py) con el mismo default "Sin uso definido" que usa el motor JS
+    (usoDeProducto en ordenes_resultado.html) -- para que una fila 2A10 sin
+    entrada en usos.json muestre el texto en vez de romper o quedar vacía.
+    """
+    return obtener_uso(codigo_completo) or {"uso": "Sin uso definido", "detalle": None}
+
+
+app.jinja_env.globals["uso_de_producto"] = _uso_de_producto
 
 
 # Prefijos de producto aceptados en el filtro de texto libre (modo producto).
@@ -827,10 +933,11 @@ def _sumar_kardex_farmaceutico(cursor, op, fecha_t):
     """
     Numerador/denominador de la regla farmacéutica para una orden, a partir de
     sus movimientos Kardex de UNA sola tabla (ver _tabla_kardex_por_fecha,
-    resuelta según la FECHA_T de la propia OP). Solo cuentan las filas cuyo
-    DES empieza con "DES X" (_es_fila_desperdicio); de esas, se parsea el
-    valor y la unidad con _parse_desperdicio_valor_unidad. Si una fila DES no
-    parsea, se IGNORA por completo (ni su valor ni su CANT cuentan):
+    resuelta según la FECHA_T de la propia OP). Solo cuentan para el % las
+    filas cuyo DES empieza con "DES X" (_es_fila_desperdicio); de esas, se
+    parsea el valor y la unidad con _parse_desperdicio_valor_unidad. Si una
+    fila DES no parsea, se IGNORA por completo (ni su valor ni su CANT
+    cuentan):
 
         num = Σ(valor parseado de DES)     de las filas que sí parsearon
         den = Σ(CANT)                      de esas mismas filas
@@ -841,12 +948,14 @@ def _sumar_kardex_farmaceutico(cursor, op, fecha_t):
       incluyen; n_filas_des - n_filas_usadas se ignoraron).
     - unidad: unidad común de las filas usadas (KG, UN, ...), o None si no hay
       ninguna o si las filas usadas mezclan unidades distintas (ambiguo).
-    - filas: SOLO las filas Kardex de la OP con patrón "DES X" (no el resto de
-      movimientos), para mostrar en el detalle de la vista — cambio
-      puramente visual, el cálculo de num/den es el mismo con o sin este
-      filtro. Cada dict trae una clave extra "_usada" (bool): True si esa
-      fila efectivamente PARSEÓ y entró en num/den, False si tiene el patrón
-      "DES X" pero no se pudo parsear. No es una columna real de Kardex.
+    - filas: TODAS las filas Kardex de la OP (consumo + desperdicio), para
+      mostrar el detalle completo en la vista — así el usuario ve qué
+      material (2A/2B) se consumió aunque no haya fila "DES X" que dispare
+      un %. Esto es puramente visual: el cálculo de num/den arriba sigue
+      basándose SOLO en las filas "DES X" que parsean, exactamente igual que
+      antes. Cada dict trae una clave extra "_usada" (bool): True solo si esa
+      fila tiene el patrón "DES X" Y parseó (entró en num/den); False para
+      cualquier otra fila (consumo, o DES X que no parseó).
     - tabla: la tabla Kardex efectivamente consultada, o None si no se pudo
       resolver (FECHA_T nula o fuera de las tres ventanas) — en ese caso no se
       ejecuta ninguna consulta y se devuelve todo vacío, sin reventar.
@@ -862,12 +971,11 @@ def _sumar_kardex_farmaceutico(cursor, op, fecha_t):
     n_filas_des = 0
     n_usadas = 0
     unidades = set()
-    filas_des = []
     for f in filas:
-        if not _es_fila_desperdicio(f.get("DES")):
-            continue  # no es fila de desperdicio: ni se cuenta ni se muestra
-        n_filas_des += 1
         f["_usada"] = False
+        if not _es_fila_desperdicio(f.get("DES")):
+            continue  # fila de solo consumo: no cuenta para el %, pero SÍ se muestra
+        n_filas_des += 1
         valor, unidad = _parse_desperdicio_valor_unidad(f.get("DES"))
         if valor is not None:
             cant = f.get("CANT")
@@ -877,10 +985,9 @@ def _sumar_kardex_farmaceutico(cursor, op, fecha_t):
             f["_usada"] = True
             if unidad:
                 unidades.add(unidad)
-        filas_des.append(f)
 
     unidad_comun = unidades.pop() if len(unidades) == 1 else None
-    return num, den, n_filas_des, n_usadas, unidad_comun, filas_des, tabla
+    return num, den, n_filas_des, n_usadas, unidad_comun, filas, tabla
 
 
 # Detecta si una nota tiene una construcción "DES/DS [X] <dígito>" (intento
@@ -1331,6 +1438,22 @@ def _es_pp_film_2a10(cod, nom):
     return "FILM" in str(nom or "").upper()
 
 
+# Lista blanca del detalle Kardex mostrado en la vista (farmacéutico 2B/2C):
+# solo material relevante de negocio. 2A/2B siempre (consumo real de
+# extrusión/empaque); 2C solo si la fila tiene el patrón "DES X"
+# (_es_fila_desperdicio) — la que participa del cálculo. Se ocultan códigos
+# auxiliares (6A/6B, etc.) y filas 2C sin desperdicio: no aportan información
+# de negocio al usuario. Filtro puramente visual — no toca num/den (eso sigue
+# en _sumar_kardex_farmaceutico, sin cambios).
+def _en_lista_blanca_detalle_kardex(fila):
+    cod = str(fila.get("COD") or "").strip().upper()
+    if cod.startswith("2A") or cod.startswith("2B"):
+        return True
+    if cod.startswith("2C"):
+        return _es_fila_desperdicio(fila.get("DES"))
+    return False
+
+
 def _consultar_ordenes(form, excluir_productos=True):
     """
     Ejecuta las consultas de cabecera (según el modo del filtro) y detalle, y
@@ -1416,7 +1539,10 @@ def _consultar_ordenes(form, excluir_productos=True):
     for fila in detalle_filas:
         _bucket(fila["OP"])["detalle"].append(fila)
     for op, tupla_kardex in sumas_kardex.items():
-        _bucket(op)["detalle_kardex"] = tupla_kardex[5]  # posición 5: filas
+        filas_kardex = tupla_kardex[5]  # posición 5: filas (todas, sin filtrar)
+        _bucket(op)["detalle_kardex"] = [
+            f for f in filas_kardex if _en_lista_blanca_detalle_kardex(f)
+        ]
 
     # Calcular el desperdicio de cada orden (regla según el producto).
     for op, orden in agrupado.items():
@@ -2107,15 +2233,34 @@ def ordenes_produccion_consultar():
         ), 500
 
     analisis = _analizar_ordenes(ordenes)
+    filtro = _extraer_filtro(request.form)
+    # Columna "Uso" en Análisis "Por producto": SOLO presentación, exclusiva
+    # de 2A10 (ver PROMPT "Uso"). "Qué código fue consultado" se sabe por
+    # filtro.cod (modo=producto); en modo=orden no hay un único código, así
+    # que la columna no se muestra (no hay una forma confiable de saberlo).
+    mostrar_uso = (
+        filtro.get("modo") == "producto"
+        and str(filtro.get("cod") or "").strip().upper().startswith("2A10")
+    )
+    # usos_map crudo (clave=sufijo de 4 dígitos) se embebe para el motor JS
+    # (paridad exacta con uso_de_producto/obtener_uso en el render inicial);
+    # se carga solo si aplica, para no tocar el archivo en consultas de otros
+    # prefijos.
+    try:
+        usos_map = cargar_usos() if mostrar_uso else {}
+    except UsosError:
+        usos_map = {}
     return render_template(
         "ordenes_resultado.html",
         error=None,
         ordenes=ordenes,
         analisis=analisis,
         resumen=_resumen_ordenes(ordenes, analisis),
-        filtro=_extraer_filtro(request.form),
+        filtro=filtro,
         ordenes_data=_ordenes_data_json(ordenes),
         min_ordenes_kpi=MIN_ORDENES_KPI,
+        mostrar_uso=mostrar_uso,
+        usos_map=usos_map,
     ), 200
 
 

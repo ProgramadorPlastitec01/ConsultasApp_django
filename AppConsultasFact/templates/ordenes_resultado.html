@@ -195,14 +195,18 @@
 
             {% if d.metodo == 'kardex' %}
             {# Farmacéutico 2B/2C: detalle real de Kardex/KardexA/Kardexhi (no
-               op1). Se muestran SOLO las filas de desperdicio (patrón "DES X",
-               normalizado con strip() — igual criterio que
-               _sumar_kardex_farmaceutico); el resto de movimientos Kardex de
-               la OP se ocultan (cambio puramente visual, el cálculo no
-               cambia). La columna "En %" distingue, entre esas filas de
-               desperdicio, cuáles PARSEARON y entraron al número (Sí) de las
-               que tienen el patrón pero no se pudieron parsear (—). #}
-            <div class="sec-label">Detalle Kardex (desperdicio) · {{ orden.detalle_kardex|length }} fila(s)</div>
+               op1), con LISTA BLANCA de negocio (ver
+               _en_lista_blanca_detalle_kardex en app.py): se muestran las
+               filas 2A/2B (consumo real) y las 2C que tienen el patrón
+               "DES X" (la que dispara el %); se ocultan códigos auxiliares
+               (6A/6B, etc.) y filas 2C sin desperdicio, que no aportan
+               información al usuario. Esto es puramente visual: el cálculo
+               sigue basándose SOLO en las filas DES X que parsean (ver
+               _sumar_kardex_farmaceutico), el % de arriba no cambia. La
+               columna "En %" distingue, entre las filas mostradas, la que
+               efectivamente entró al número (Sí) de las demás (—): consumo,
+               o DES X que no parseó. #}
+            <div class="sec-label">Detalle Kardex · {{ orden.detalle_kardex|length }} fila(s)</div>
             {% if orden.detalle_kardex %}
             <div class="tabla-wrap">
                 <table>
@@ -228,7 +232,7 @@
                 </table>
             </div>
             {% else %}
-            <p class="muted">Sin filas de desperdicio (DES X) en Kardex para esta orden.</p>
+            <p class="muted">Sin movimientos Kardex relevantes (2A/2B/2C) para esta orden.</p>
             {% endif %}
             {% else %}
             <div class="sec-label">Detalle · {{ orden.detalle|length }} fila(s)</div>
@@ -269,7 +273,11 @@
             {% call ui.card('Desperdicio por producto', '% ponderado = Σ nota / Σ CANT1 × 100 · clic en una fila para ver sus órdenes', pad='0') %}
                 <div class="tabla-wrap" id="wrap-prod"{% if not (analisis and analisis.por_producto) %} hidden{% endif %}>
                     <table class="acordeon">
-                        <thead><tr><th>Producto</th><th class="num th-sort" data-sub="prod" data-sort="ordenes">Órdenes<span class="th-arrow"></span></th><th class="num th-sort" data-sub="prod" data-sort="pct">% Desperdicio<span class="th-arrow"></span></th></tr></thead>
+                        {# Columna "Uso": SOLO presentación, exclusiva de 2A10 (ver
+                           mostrar_uso en app.py / MOSTRAR_USO en el motor JS más
+                           abajo). No afecta num/den_ponderado, sort, KPIs ni
+                           contadores -- una columna más, nada de cálculo. #}
+                        <thead><tr><th>Producto</th>{% if mostrar_uso %}<th>Uso</th>{% endif %}<th class="num th-sort" data-sub="prod" data-sort="ordenes">Órdenes<span class="th-arrow"></span></th><th class="num th-sort" data-sub="prod" data-sort="pct">% Desperdicio<span class="th-arrow"></span></th></tr></thead>
                         <tbody id="tbody-prod">
                             {% for f in analisis.por_producto %}
                             {% set miembros = [] %}
@@ -277,8 +285,8 @@
                                 {% set okey = ((o.cabecera.COD | string | trim) or '—') if (o.cabecera and o.cabecera.COD is not none) else '—' %}
                                 {% if okey == f.id %}{% set _ = miembros.append(o) %}{% endif %}
                             {% endfor %}
-                            <tr class="acc-row"><td>{{ chev }}{{ f.etiqueta }}</td><td class="num mono">{{ f.n_ordenes }}</td><td class="num">{{ ui.pct_badge(f.porcentaje) }}</td></tr>
-                            <tr class="acc-detail" hidden><td colspan="3">{{ ui.detalle_grupo(miembros) }}</td></tr>
+                            <tr class="acc-row"><td>{{ chev }}{{ f.etiqueta }}</td>{% if mostrar_uso %}<td>{{ uso_de_producto(f.id).uso }}</td>{% endif %}<td class="num mono">{{ f.n_ordenes }}</td><td class="num">{{ ui.pct_badge(f.porcentaje) }}</td></tr>
+                            <tr class="acc-detail" hidden><td colspan="{{ 4 if mostrar_uso else 3 }}">{{ ui.detalle_grupo(miembros) }}</td></tr>
                             {% endfor %}
                         </tbody>
                     </table>
@@ -459,6 +467,20 @@
     // el mensaje estático que ya pintó Jinja (los ids tbody-cli/wrap-cli ni
     // siquiera existen en el DOM en ese caso).
     const CLIENTE_DISPONIBLE = {{ (analisis.por_cliente.disponible if analisis else false) | tojson }};
+
+    // Columna "Uso" en Análisis "Por producto": SOLO presentación, exclusiva
+    // de 2A10 (ver mostrar_uso en app.py, misma condición filtro.cod empieza
+    // con "2A10"). USOS_MAP es el mapeo crudo (clave=sufijo de 4 dígitos,
+    // ver usos.py) embebido para que el motor JS resuelva el mismo texto que
+    // el render inicial (uso_de_producto en Jinja) tras filtrar en vivo.
+    const MOSTRAR_USO = {{ mostrar_uso | tojson }};
+    const USOS_MAP = {{ usos_map | tojson }};
+
+    function usoDeProducto(codCompleto) {
+        const m = /(\d{4})$/.exec(String(codCompleto || ''));
+        const registro = m ? USOS_MAP[m[1]] : undefined;
+        return registro || { uso: 'Sin uso definido', detalle: null };
+    }
 
     // Navegación de pestañas (Resultado / Análisis / Resumen).
     const tabs = document.getElementById('tabs');
@@ -844,15 +866,20 @@
         </table></div>`;
     }
 
-    function filaGrupoHtml(f, miembros) {
-        return `<tr class="acc-row"><td>${CHEV}${escapeHtml(f.etiqueta)}</td><td class="num mono">${f.n_ordenes}</td><td class="num">${pctBadgeHtml(f.porcentaje)}</td></tr>
-<tr class="acc-detail" hidden><td colspan="3">${detalleGrupoHtml(miembros)}</td></tr>`;
+    // `conUso`: SOLO la sub-tabla "Por producto", y solo si MOSTRAR_USO (2A10)
+    // -- agrega la celda "Uso" y ajusta el colspan del detalle (3 -> 4). Las
+    // demás sub-tablas (mes/cliente) llaman esta función con conUso=false.
+    function filaGrupoHtml(f, miembros, conUso) {
+        const celdaUso = conUso ? `<td>${escapeHtml(usoDeProducto(f.id).uso)}</td>` : '';
+        const colspan = conUso ? 4 : 3;
+        return `<tr class="acc-row"><td>${CHEV}${escapeHtml(f.etiqueta)}</td>${celdaUso}<td class="num mono">${f.n_ordenes}</td><td class="num">${pctBadgeHtml(f.porcentaje)}</td></tr>
+<tr class="acc-detail" hidden><td colspan="${colspan}">${detalleGrupoHtml(miembros)}</td></tr>`;
     }
 
     // Re-renderiza una de las 3 sub-tablas de Análisis a partir de las filas
     // ya agrupadas y el subconjunto de órdenes filtrado (para armar los
     // miembros de cada grupo, al desplegar).
-    function renderAnalisisTabla(filas, ordenes, claveFn, tbodyId, wrapId, emptyId) {
+    function renderAnalisisTabla(filas, ordenes, claveFn, tbodyId, wrapId, emptyId, conUso) {
         const tbody = document.getElementById(tbodyId);
         const wrap = document.getElementById(wrapId);
         const empty = document.getElementById(emptyId);
@@ -869,7 +896,7 @@
                 const info = claveFn(o);
                 return info && info[0] === f.id;
             });
-            return filaGrupoHtml(f, miembros);
+            return filaGrupoHtml(f, miembros, !!conUso);
         }).join('');
     }
 
@@ -1270,7 +1297,7 @@
         // (natural) siempre puede volver exactamente a este mismo orden.
         const porProducto = ordenarPorProducto(agrupar(subset, claveProducto));
         const porMes = ordenarPorMes(agrupar(subset, claveMes));
-        renderAnalisisTabla(aplicarOrdenColumna(porProducto, sortState.prod), subset, claveProducto, 'tbody-prod', 'wrap-prod', 'empty-prod');
+        renderAnalisisTabla(aplicarOrdenColumna(porProducto, sortState.prod), subset, claveProducto, 'tbody-prod', 'wrap-prod', 'empty-prod', MOSTRAR_USO);
         renderAnalisisTabla(aplicarOrdenColumna(porMes, sortState.mes), subset, claveMes, 'tbody-mes', 'wrap-mes', 'empty-mes');
         if (CLIENTE_DISPONIBLE) {
             const porCliente = ordenarPorCliente(agrupar(subset, claveCliente));
