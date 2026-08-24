@@ -38,10 +38,20 @@
 {%- endif -%}
 {% endmacro %}
 
-{# --- Tarjeta con cabecera opcional. Contenido vía {% call %} --- #}
-{% macro card(titulo=None, subtitulo=None, cuerpo=true, pad='17px') %}
+{# --- Tarjeta con cabecera opcional. Contenido vía {% call %} ---
+   `accion`: HTML opcional (string ya renderizado, p. ej. un botón) que se
+   muestra a la derecha del título/subtítulo en la cabecera -- usado por los
+   3 módulos de administración para el botón "+ Crear..." que abre el modal
+   (ver admin_usuarios/clientes/usos.html). Parámetro nuevo con default None:
+   ningún llamado existente de ui.card() se ve afectado. #}
+{% macro card(titulo=None, subtitulo=None, cuerpo=true, pad='17px', accion=None) %}
 <div class="card">
-    {% if titulo %}<div class="card-h"><div class="t">{{ titulo }}</div>{% if subtitulo %}<div class="s">{{ subtitulo }}</div>{% endif %}</div>{% endif %}
+    {% if titulo %}
+    <div class="card-h{% if accion %} card-h-accion{% endif %}">
+        <div><div class="t">{{ titulo }}</div>{% if subtitulo %}<div class="s">{{ subtitulo }}</div>{% endif %}</div>
+        {% if accion %}{{ accion }}{% endif %}
+    </div>
+    {% endif %}
     {% if cuerpo %}<div class="card-b" style="padding:{{ pad }};">{{ caller() }}</div>{% else %}{{ caller() }}{% endif %}
 </div>
 {% endmacro %}

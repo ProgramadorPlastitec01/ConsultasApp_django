@@ -87,11 +87,25 @@
             <svg class="btn-filtros-chevron-icono" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M6 9l6 6 6-6"/></svg>
         </button>
 
+        {# Una sola fila: estado (exclusivo, data-filter) + Proceso
+           (multi-selección OR, data-proceso) — agrupados por color (ver
+           tokens --teal/--violeta/gris en :root de styles.css). Proceso
+           (Automático/Semi-automático/Sin clasificar) solo si
+           mostrar_proceso_2c; fuente: REGLAS_CLASIFICACION_2C en app.py
+           (correo de Rodrigo). Comparten contenedor para fluir como UNA
+           fila que envuelve junto (flex-wrap), no como bloques separados;
+           el JS distingue ambos tipos por atributo (data-filter vs
+           data-proceso), no por contenedor — ver wiring más abajo. #}
         <div class="fpills" id="filtros">
             <button type="button" class="fpill active" data-filter="todas" id="fpill-todas">Todas · {{ ordenes|length }}</button>
             <button type="button" class="fpill" data-filter="con" id="fpill-con">Con desperdicio · {{ ns.con }}</button>
             <button type="button" class="fpill" data-filter="sin-desperdicio" id="fpill-sindesp">Sin desperdicio · {{ ns.sindesp }}</button>
             <button type="button" class="fpill" data-filter="sin-calculo" id="fpill-sin">Sin cálculo · {{ ordenes|length - ns.con - ns.sindesp }}</button>
+            {% if mostrar_proceso_2c %}
+            <button type="button" class="fpill" data-proceso="automatico" id="fpill-proceso-automatico">Automático · 0</button>
+            <button type="button" class="fpill" data-proceso="semi" id="fpill-proceso-semi">Semi-automático · 0</button>
+            <button type="button" class="fpill" data-proceso="sin_clasificar" id="fpill-proceso-sin">Sin clasificar · 0</button>
+            {% endif %}
         </div>
 
         <span class="filtro-alcance">Filtra Resultado, Análisis y Resumen</span>
@@ -476,6 +490,18 @@
     const MOSTRAR_USO = {{ mostrar_uso | tojson }};
     const USOS_MAP = {{ usos_map | tojson }};
 
+    // Filtro "Proceso" (Automático/Semi-automático/Sin clasificar), solo
+    // para los 5 productos 2C con regla registrada (ver
+    // REGLAS_CLASIFICACION_2C / mostrar_proceso_2c en app.py). Cada orden ya
+    // llega con o.proceso_2c resuelto por el backend ("automatico"/"semi"/
+    // "sin_clasificar"/null); el motor solo lo agrupa, no lo calcula.
+    const MOSTRAR_PROCESO_2C = {{ mostrar_proceso_2c | tojson }};
+    const ETIQUETA_PROCESO_2C = {
+        automatico: "Automático",
+        semi: "Semi-automático",
+        sin_clasificar: "Sin clasificar",
+    };
+
     function usoDeProducto(codCompleto) {
         const m = /(\d{4})$/.exec(String(codCompleto || ''));
         const registro = m ? USOS_MAP[m[1]] : undefined;
@@ -578,6 +604,13 @@
     function claveCliente(o) {
         const g = o.grupo_cliente || "Sin cliente asignado";
         return [g, g];
+    }
+    // Filtro "Proceso" (2C): null si la orden no aplica (producto sin regla
+    // registrada) -- agrupar() ignora esas (info null), igual que hace con
+    // cualquier otra dimensión no aplicable.
+    function claveProceso(o) {
+        if (!o.proceso_2c) return null;
+        return [o.proceso_2c, ETIQUETA_PROCESO_2C[o.proceso_2c] || o.proceso_2c];
     }
 
     // Núcleo: agrupa órdenes ya calculadas por el backend. Solo suma num/den
@@ -1013,6 +1046,7 @@
     // de los seleccionados); entre dimensiones (producto/cliente/texto) = AND.
     const filtroProducto = new Set();
     const filtroCliente = new Set();
+    const filtroProceso = new Set();
 
     function porEtiqueta(a, b) { return a.etiqueta.localeCompare(b.etiqueta, 'es'); }
 
@@ -1049,6 +1083,10 @@
             if (termino !== '' && o._texto.indexOf(termino) === -1) return false;
             if (filtroProducto.size > 0 && !filtroProducto.has(claveProducto(o)[0])) return false;
             if (filtroCliente.size > 0 && !filtroCliente.has(claveCliente(o)[0])) return false;
+            if (filtroProceso.size > 0) {
+                const info = claveProceso(o);
+                if (!info || !filtroProceso.has(info[0])) return false;
+            }
             return true;
         });
     }
@@ -1059,6 +1097,22 @@
     // igual que el resto de dimensiones (texto, producto, cliente).
     function subsetFiltrado() {
         const base = subsetSinEstado();
+        if (filtroActivo === 'todas') return base;
+        return base.filter(o => estadoOrden(o) === filtroActivo);
+    }
+
+    // Texto + producto + cliente + ESTADO (fpill activo), SIN proceso — la
+    // base para los conteos de los badges de Proceso (mismo patrón que
+    // subsetSinEstado: excluye SOLO su propia dimensión, para que activar
+    // "Automático" no colapse a 0 el conteo de "Semi-automático").
+    function subsetSinProceso() {
+        const termino = normaliza(buscar.value.trim());
+        const base = ORDENES_DATA.filter(o => {
+            if (termino !== '' && o._texto.indexOf(termino) === -1) return false;
+            if (filtroProducto.size > 0 && !filtroProducto.has(claveProducto(o)[0])) return false;
+            if (filtroCliente.size > 0 && !filtroCliente.has(claveCliente(o)[0])) return false;
+            return true;
+        });
         if (filtroActivo === 'todas') return base;
         return base.filter(o => estadoOrden(o) === filtroActivo);
     }
@@ -1103,7 +1157,10 @@
         todosChk.checked = visibles.length > 0 && visibles.every(c => seleccionSet.has(c.value));
     }
 
-    // Badge combinado en el botón "Filtros" (cuenta producto + cliente).
+    // Badge combinado en el botón "Filtros" (cuenta producto + cliente --
+    // Proceso ya NO vive en el modal, se muestra con su propio estado
+    // "activo" en cada badge de la fila de Proceso, igual que los badges de
+    // estado no necesitan un contador aparte).
     function actualizarBadgeFiltros() {
         const total = filtroProducto.size + filtroCliente.size;
         const badge = document.getElementById('badge-filtros-activos');
@@ -1112,10 +1169,11 @@
         badge.style.display = total > 0 ? '' : 'none';
     }
 
-    // Cablea una columna del panel (Producto o Cliente): checkboxes,
-    // "Seleccionar todos", mini-buscador interno (filtra la LISTA, no
-    // ORDENES_DATA), "+N más" y "Limpiar". `onChange` es el único punto que
-    // dispara el recálculo real (aplicarBusqueda).
+    // Cablea una columna del panel (Producto, Cliente o Proceso): checkboxes,
+    // "Seleccionar todos", mini-buscador interno opcional (filtra la LISTA,
+    // no ORDENES_DATA; Proceso no lo tiene — solo 3 opciones fijas), "+N
+    // más" opcional y "Limpiar". `onChange` es el único punto que dispara el
+    // recálculo real (aplicarBusqueda).
     function wireColumnaFiltro(prefix, opciones, seleccionSet, onChange) {
         const lista = document.getElementById(`pf-${prefix}-lista`);
         if (!lista) return; // p. ej. Cliente cuando clientes.dat no está disponible
@@ -1136,7 +1194,7 @@
             onChange();
         });
 
-        buscarInterno.addEventListener('input', function () {
+        if (buscarInterno) buscarInterno.addEventListener('input', function () {
             const t = normaliza(buscarInterno.value.trim());
             lista.querySelectorAll('.pf-item').forEach(item => {
                 const coincide = t === '' || item.dataset.texto.indexOf(t) !== -1;
@@ -1197,8 +1255,11 @@
     document.getElementById('btn-filtros').addEventListener('click', togglePanelFiltros);
 
     // Chips de filtros activos (producto/cliente), en su propia fila debajo
-    // del panel, cada uno removible individualmente + "Limpiar todo". El
-    // texto del buscador no genera chip (ya es visible en el propio input).
+    // del panel, cada uno removible individualmente + "Limpiar todo". Ya NO
+    // incluye Proceso: al vivir como badges de primer nivel (como los de
+    // estado), su selección se ve directamente en el propio badge
+    // (`.active`) -- un chip aparte sería redundante. El texto del buscador
+    // tampoco genera chip (ya es visible en el propio input).
     function renderChips() {
         const cont = document.getElementById('chips-activos');
         const chips = [];
@@ -1218,12 +1279,25 @@
             </span>`).join('') + '<button type="button" class="chip-limpiar-todo" id="chip-limpiar-todo">Limpiar todo</button>';
     }
 
+    const SETS_FILTRO = { producto: filtroProducto, cliente: filtroCliente };
+
+    // Sincroniza la clase `.active` de los 3 badges de Proceso con el
+    // contenido real de filtroProceso -- se llama tras cualquier cambio que
+    // no venga del propio click en un badge (p. ej. "Limpiar todo").
+    function sincronizarBadgesProceso() {
+        document.querySelectorAll('#filtros .fpill[data-proceso]').forEach(btn => {
+            btn.classList.toggle('active', filtroProceso.has(btn.dataset.proceso));
+        });
+    }
+
     document.getElementById('chips-activos').addEventListener('click', function (ev) {
         if (ev.target.id === 'chip-limpiar-todo') {
             filtroProducto.clear();
             filtroCliente.clear();
+            filtroProceso.clear();
             document.querySelectorAll('#pf-producto-lista input, #pf-cliente-lista input').forEach(c => { c.checked = false; });
             document.querySelectorAll('.pf-todos input').forEach(c => { c.checked = false; });
+            sincronizarBadgesProceso();
             actualizarBadgeFiltros();
             aplicarBusqueda();
             return;
@@ -1232,12 +1306,28 @@
         if (!btn) return;
         const chip = btn.closest('.chip-filtro');
         const { tipo, id } = chip.dataset;
-        const seleccionSet = tipo === 'producto' ? filtroProducto : filtroCliente;
+        const seleccionSet = SETS_FILTRO[tipo];
         seleccionSet.delete(id);
         document.querySelectorAll(`#pf-${tipo}-lista input[type="checkbox"]`).forEach(c => { if (c.value === id) c.checked = false; });
         actualizarSeleccionarTodos(tipo, seleccionSet);
         actualizarBadgeFiltros();
         aplicarBusqueda();
+    });
+
+    // Badges de Proceso (Automático/Semi-automático/Sin clasificar): viven
+    // en la MISMA fila #filtros que los de estado (una sola fila, agrupada
+    // por color), pero son MULTI-SELECCIÓN (toggle OR) en vez de exclusivo
+    // -- se distinguen por atributo (data-proceso, no data-filter), así que
+    // este wiring NUNCA se pisa con el de los badges de estado de abajo.
+    // Cada click agrega/quita del Set y re-combina con el resto de
+    // dimensiones (AND).
+    document.querySelectorAll('#filtros .fpill[data-proceso]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            const id = btn.dataset.proceso;
+            if (filtroProceso.has(id)) filtroProceso.delete(id); else filtroProceso.add(id);
+            btn.classList.toggle('active', filtroProceso.has(id));
+            aplicarBusqueda();
+        });
     });
 
     // Único punto de recálculo: combina texto + producto + cliente + estado
@@ -1267,6 +1357,22 @@
         document.getElementById('fpill-sindesp').textContent = `Sin desperdicio · ${sindesp}`;
         document.getElementById('fpill-sin').textContent = `Sin cálculo · ${baseSinEstado.length - con - sindesp}`;
 
+        // Contadores de los badges de Proceso, sobre subsetSinProceso()
+        // (texto+producto+cliente+estado, SIN el propio Proceso) -- mismo
+        // patrón que los fpills de estado: activar "Automático" no debe
+        // colapsar a 0 el conteo de "Semi-automático".
+        if (MOSTRAR_PROCESO_2C) {
+            const baseSinProceso = subsetSinProceso();
+            const porProceso = { automatico: 0, semi: 0, sin_clasificar: 0 };
+            baseSinProceso.forEach(o => {
+                const info = claveProceso(o);
+                if (info && info[0] in porProceso) porProceso[info[0]]++;
+            });
+            document.getElementById('fpill-proceso-automatico').textContent = `Automático · ${porProceso.automatico}`;
+            document.getElementById('fpill-proceso-semi').textContent = `Semi-automático · ${porProceso.semi}`;
+            document.getElementById('fpill-proceso-sin').textContent = `Sin clasificar · ${porProceso.sin_clasificar}`;
+        }
+
         // Resultado: tarjetas ya existentes en el DOM, solo se ocultan/muestran
         // (opsMatch ya incluye el filtro de estado, no hace falta repetirlo).
         let visibles = 0;
@@ -1281,7 +1387,7 @@
             const termino = buscar.value.trim();
             if (termino) {
                 vacio.innerHTML = 'Sin resultados para «<b>' + escapeHtml(termino) + '</b>»';
-            } else if (filtroProducto.size > 0 || filtroCliente.size > 0) {
+            } else if (filtroProducto.size > 0 || filtroCliente.size > 0 || filtroProceso.size > 0) {
                 vacio.innerHTML = 'Sin órdenes para los filtros seleccionados.';
             } else {
                 vacio.innerHTML = 'Sin órdenes en esta vista.';
@@ -1328,9 +1434,12 @@
         debounceBusqueda = setTimeout(aplicarBusqueda, 150);
     }
 
-    filtros.querySelectorAll('.fpill').forEach(function (c) {
+    // Scope explícito a [data-filter]: ahora #filtros también contiene los
+    // badges de Proceso (data-proceso), que NO son exclusivos -- este
+    // wiring debe seguir tocando SOLO los 4 badges de estado.
+    filtros.querySelectorAll('.fpill[data-filter]').forEach(function (c) {
         c.addEventListener('click', function () {
-            filtros.querySelectorAll('.fpill').forEach(x => x.classList.remove('active'));
+            filtros.querySelectorAll('.fpill[data-filter]').forEach(x => x.classList.remove('active'));
             c.classList.add('active');
             filtroActivo = c.dataset.filter;
             aplicarBusqueda();

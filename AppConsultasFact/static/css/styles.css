@@ -24,6 +24,20 @@
     --amber: #E8A317;   --amber-txt: #A67908;   --amber-suave: #FBF3DC;
     --naranja: #F07A1E; --naranja-txt: #D9631A; --naranja-suave: #FDEEE0;
 
+    /* --- Badges de filtro por GRUPO (Resultado, panel de filtros) — NO es
+       la escala de nivel de desperdicio de arriba (verde/ámbar/naranja mide
+       QUÉ TAN ALTO es un % ya calculado); esto agrupa por TIPO de badge:
+       - teal = resultado YA CALCULADO (Con desperdicio / Sin desperdicio,
+         un % real, sea 0 o no) — deliberadamente un color distinto de la
+         escala verde/ámbar/naranja, para no sugerir "bajo desperdicio".
+       - violeta = clasificación de PROCESO 2C (Automático / Semi-
+         automático) — no calculado, es una etiqueta de negocio.
+       - gris/slate = SIN DATO (Sin cálculo / Sin clasificar) — reusa el
+         mismo neutro de .badge.neutral ("Anulada"), no una familia nueva.
+       "Todas" conserva el índigo genérico de .fpill.active, sin cambios. */
+    --teal: #0D9488;    --teal-suave: #E6F7F5;    --teal-texto: #0F766E;
+    --violeta: #7C3AED; --violeta-suave: #F3EEFF; --violeta-texto: #6D28D9;
+
     /* --- Colores de marca por formato de descarga (NO son la escala de
        desperdicio): verde Excel y rojo PDF, para reconocimiento rápido. --- */
     --excel: #1D6F42;   --excel-hover: #175C37;
@@ -209,6 +223,10 @@ body.app { display: flex; min-height: 100vh; }
 .card-h .t { font-size: 14px; font-weight: 600; }
 .card-h .s { font-size: 11.5px; color: var(--texto-3); margin-top: 3px; }
 .card-b { padding: 17px; }
+/* Cabecera con acción (botón "+ Crear..."), ver parámetro `accion` de
+   ui.card() en macros.html -- título/subtítulo a la izquierda, botón a la
+   derecha. Sin esta clase, .card-h se comporta exactamente igual que hoy. */
+.card-h-accion { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s-3); }
 
 /* =========================================================================
    KPIs
@@ -371,10 +389,31 @@ body.auth { display: flex; align-items: center; justify-content: center; min-hei
 }
 .fpill:hover { background: var(--fondo); color: var(--texto); }
 .fpill.active { background: var(--primario-suave); color: var(--primario-oscuro); font-weight: 600; }
-/* "Sin desperdicio" (0% real, ya calculado): matiz verde sutil, coherente con
-   la escala de color del % (0% <= x < 5% = verde), sin romper el estilo de
-   las pills. */
-.fpill[data-filter="sin-desperdicio"].active { background: var(--verde-suave); color: var(--verde); }
+
+/* Agrupación por color (ver comentario de los tokens --teal/--violeta en
+   :root): en REPOSO cada grupo ya tinta su texto con el color del grupo (el
+   fondo sigue transparente, igual que el resto de las pills, para no
+   competir con el patrón "fondo sólido = activo"); al ACTIVARSE, el fondo
+   pasa a la variante "-suave" del mismo grupo, reemplazando el índigo
+   genérico de .fpill.active de arriba. "Todas" no tiene regla propia: sigue
+   cayendo en el índigo genérico, sin cambios. */
+.fpill[data-filter="con"],
+.fpill[data-filter="sin-desperdicio"] { color: var(--teal-texto); }
+.fpill[data-filter="con"].active,
+.fpill[data-filter="sin-desperdicio"].active { background: var(--teal-suave); color: var(--teal-texto); }
+
+.fpill[data-proceso="automatico"],
+.fpill[data-proceso="semi"] { color: var(--violeta-texto); }
+.fpill[data-proceso="automatico"].active,
+.fpill[data-proceso="semi"].active { background: var(--violeta-suave); color: var(--violeta-texto); }
+
+/* "Sin cálculo" / "Sin clasificar": mismo gris/slate que .badge.neutral
+   ("Anulada") -- ya es el --texto-2 por defecto de .fpill, solo se fija la
+   variante activa (fondo + borde neutros, sin caer en el índigo genérico). */
+.fpill[data-filter="sin-calculo"].active,
+.fpill[data-proceso="sin_clasificar"].active {
+    background: var(--fondo); color: var(--texto-2); border-color: var(--borde);
+}
 
 /* =========================================================================
    RESUMEN v2: barras horizontales + tabla de tendencia (sparklines)
@@ -606,6 +645,31 @@ table.sub tbody tr:hover { background: var(--primario-suave); }
 }
 .overlay-card .err-ico svg { width: 22px; height: 22px; stroke-width: 2.2; }
 .overlay-card .acciones { margin-top: 20px; display: flex; justify-content: center; gap: var(--s-2); }
+
+/* =========================================================================
+   MODAL DE FORMULARIO (admin/usuarios, admin/clientes, admin/usos) -- MISMO
+   patrón que el overlay de carga de arriba (mostrar/ocultar vía el atributo
+   `hidden`, JS plano genérico en base.html, ver [data-modal-abrir]/
+   [data-modal-cerrar]): un fondo fijo semitransparente centra la tarjeta.
+   Reusa los tokens de .card (superficie/borde/r/sombra) sin inventar
+   colores/sombras nuevas -- solo agrega el contenedor y el botón de cierre.
+   ========================================================================= */
+.modal-overlay {
+    position: fixed; inset: 0; z-index: 100;
+    background: rgba(20, 21, 25, .45); backdrop-filter: blur(1.5px);
+    display: flex; align-items: center; justify-content: center; padding: var(--s-3);
+}
+.modal-overlay[hidden] { display: none; }
+.modal-content { position: relative; width: 100%; max-width: 480px; max-height: 90vh; overflow-y: auto; }
+.modal-content .card { margin-top: 0; }
+.modal-cerrar {
+    position: absolute; top: 8px; right: 8px; z-index: 1;
+    width: 30px; height: 30px; border-radius: 50%; border: none; background: transparent;
+    display: flex; align-items: center; justify-content: center; cursor: pointer;
+    color: var(--texto-2); transition: background .14s, color .14s;
+}
+.modal-cerrar:hover { background: var(--fondo); color: var(--texto); }
+.modal-cerrar svg { width: 18px; height: 18px; stroke-width: 2; }
 
 /* =========================================================================
    RESPONSIVE

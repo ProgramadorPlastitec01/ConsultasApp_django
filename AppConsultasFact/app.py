@@ -664,6 +664,46 @@ def _fetch_dicts(cursor, sql, params):
     return [dict(zip(columnas, fila)) for fila in cursor.fetchall()]
 
 
+# Límite real: el driver ODBC de SQL Server rechaza una consulta con más de
+# ~2100 parámetros ("COUNT field incorrect or syntax error (0)"). Cualquier
+# WHERE OP IN (?, ?, ...) con un marcador POR ORDEN revienta ese límite en
+# cuanto el rango de fechas junta más de ~2100 órdenes (confirmado con datos
+# reales: 2C01 ene-jul 2026, 2488 órdenes, sql_detalle de op1). 500 por lote
+# deja margen amplio (permite subir el tamaño de lote más adelante sin
+# acercarse al límite, p. ej. si se agregan más columnas/params por fila) sin
+# perder de vista que el límite real vive en el driver, no es arbitrario.
+CHUNK_SIZE_IN = 500
+
+
+def _fetch_por_ops_en_lotes(cursor, ops, sql_para_lote, params_extra=None):
+    """
+    Ejecuta una consulta "WHERE OP IN (?, ?, ...)" en lotes de CHUNK_SIZE_IN
+    OPs (ver límite ODBC arriba) y combina los resultados en memoria, en vez
+    de un único IN con un marcador por orden. Transparente para el resto del
+    pipeline (clasificación/cálculo): devuelve la MISMA lista de dicts que
+    _fetch_dicts hubiera devuelto de haber podido ejecutar todo en un solo
+    IN — ningún lote se solapa (cada OP aparece en exactamente un lote), así
+    que no hay filas duplicadas ni perdidas en los bordes.
+
+    `sql_para_lote`: función que recibe la cadena de marcadores "?, ?, ..."
+    de ESE lote y devuelve el SQL completo (permite variar la tabla/WHERE
+    por caso de uso, p. ej. op1 con distintos filtros de COD).
+    `params_extra`: parámetros adicionales (aparte de los OP del lote) que
+    van AL FINAL de cada ejecución y se repiten igual en todos los lotes
+    (p. ej. el patrón LIKE de la clasificación 2C) — nunca son parte del IN.
+    """
+    if not ops:
+        return []
+    params_extra = list(params_extra) if params_extra else []
+    filas = []
+    for i in range(0, len(ops), CHUNK_SIZE_IN):
+        lote = ops[i:i + CHUNK_SIZE_IN]
+        marcadores = ", ".join(["?"] * len(lote))
+        sql = sql_para_lote(marcadores)
+        filas.extend(_fetch_dicts(cursor, sql, lote + params_extra))
+    return filas
+
+
 # Patrones para extraer "valor + unidad" de un texto tipo "DES X <valor>
 # <UND> ...". GENERALIZADO a CUALQUIER unidad (KG, UN, u otras de hasta 6
 # letras), no solo KG: la unidad es un grupo opcional/capturado, no literal.
@@ -1306,7 +1346,8 @@ def _regla_compuesto_2a01(ctx):
 
 
 def _calcular_desperdicio_farmaceutico(num_kardex, den_kardex, n_filas_des,
-                                       n_filas_usadas, unidad, tabla_kardex=None):
+                                       n_filas_usadas, unidad, tabla_kardex=None,
+                                       cante=None):
     """
     Regla FARMACÉUTICA (prefijos 2B/2C). La NOTA de la OP está BLOQUEADA para
     estos productos; el desperdicio se lee de los movimientos Kardex (ver
@@ -1323,6 +1364,32 @@ def _calcular_desperdicio_farmaceutico(num_kardex, den_kardex, n_filas_des,
 
     Validación de referencia (OP_OC 463021): DES "DES X 2488 UN X VARIOS
     50743" -> valor 2488, unidad UN.
+
+    "0% REAL" cuando hay producción pero sin marcador de desperdicio —
+    confirmado por negocio: la AUSENCIA del patrón "DES X" en Kardex
+    significa que NO hubo desperdicio, no que falte el dato. Aplica a TODO
+    el historial, sin distinción de fecha (antes/después del anuncio de
+    jul-2026 sobre captura de nota) — el % de períodos anteriores al
+    anuncio puede leerse artificialmente bajo por captura deficiente, mismo
+    fenómeno para los 5 productos 2C, decisión de negocio aceptada, no un
+    defecto del cálculo. Gate: CANTE (cabecera, cantidad entregada) > 0 —
+    hubo producción real, así que la ausencia de DES X sí es información
+    (0% confirmado), no un hueco de dato. Si CANTE <= 0 (o no hay dato de
+    CANTE), NO se fuerza el 0%: sigue en "Sin cálculo" con la alerta de
+    siempre (rama sin cambio).
+
+    ORDEN DE EVALUACIÓN (ver PASO 0 de la conversación de soporte): esta
+    función NO recibe ni evalúa la NOTA/ANULA — ese gate no existe aquí
+    (a diferencia de la regla general/2A02) y esta rama tampoco lo agrega:
+    verificado con datos reales (ene-ago 2026, 5 productos 2C) que TODA
+    orden con NOTA "ANULA*" tiene CANTE<=0 (0 casos de solape con CANTE>0),
+    así que las anuladas siguen cayendo en la rama "CANTE<=0 -> Sin
+    cálculo" de abajo sin necesidad de un chequeo explícito. Si algún día
+    apareciera una orden anulada con CANTE>0, esta función la marcaría
+    "0% real" por error — riesgo aceptado por ahora, coherente con que la
+    regla ANULA en farma sigue "pendiente de decisión aparte" (ver
+    CLAUDE.md); no se agrega aquí sin que esa decisión se tome
+    explícitamente.
     """
     resultado = {
         "valor_nota": None,          # esta regla NO usa la nota (bloqueada)
@@ -1342,8 +1409,22 @@ def _calcular_desperdicio_farmaceutico(num_kardex, den_kardex, n_filas_des,
     if tabla_kardex is None:
         resultado["alerta"] = "Sin FECHA_T de la orden: no se pudo determinar la tabla Kardex"
         return resultado
-    # Sin filas "DES X" en Kardex, o ninguna parseable: no forzar un número.
+    # Sin filas "DES X" en Kardex, o ninguna parseable.
     if n_filas_usadas == 0:
+        cante_f = float(cante) if cante is not None else 0.0
+        if cante_f > 0:
+            # Hubo producción real (CANTE>0) y NINGÚN marcador de
+            # desperdicio: por decisión de negocio, eso ES el dato (0%
+            # real), no un hueco. num=0 (nada que reportar como
+            # desperdicio), den=CANTE (la producción real de la orden).
+            resultado["desperdicio_kg"] = 0.0
+            resultado["porcentaje"] = 0.0
+            resultado["num_ponderado"] = 0.0
+            resultado["den_ponderado"] = cante_f
+            resultado["suma_cant1"] = cante_f
+            return resultado
+        # CANTE<=0 (o sin dato): no hubo producción confirmada -> sigue
+        # siendo un hueco de dato, no un 0% real. Sin cambio.
         resultado["alerta"] = "Sin filas de desperdicio (DES X) en Kardex para calcular"
         return resultado
     den_f = float(den_kardex) if den_kardex is not None else 0.0
@@ -1363,7 +1444,7 @@ def _regla_farmaceutica(ctx):
     return _calcular_desperdicio_farmaceutico(
         ctx.get("num_kardex"), ctx.get("den_kardex"),
         ctx.get("n_filas_des", 0), ctx.get("n_filas_kardex_usadas", 0),
-        ctx.get("unidad_kardex"), ctx.get("tabla_kardex"))
+        ctx.get("unidad_kardex"), ctx.get("tabla_kardex"), ctx.get("cante"))
 
 
 # Registro de reglas por prefijo de producto (COD). Coincidencia por startswith
@@ -1454,6 +1535,80 @@ def _en_lista_blanca_detalle_kardex(fila):
     return False
 
 
+# Clasificación Automático/Semi-automático para productos 2C — filtro de
+# CLASIFICACIÓN/PRESENTACIÓN (como Producto/Cliente): NO participa del
+# cálculo del %. Fuente: correo de Rodrigo (tabla de reglas de proceso por
+# producto), confirmada con diagnóstico read-only sobre op1/Kardex (ene-jul
+# 2026, 5 productos, 0 casos mixtos y 0 contradicciones con la tabla — 2C01
+# automático dio 435 con esta función; un diagnóstico previo, con una
+# metodología distinta que exigía ADEMÁS ausencia total en Kardex, había
+# reportado 425 — ver _clasificar_proceso_2c para el detalle de por qué
+# fuentes distintas no tienen que coincidir, y por qué op1 es la correcta
+# aquí).
+#
+# "automatico": patrón LIKE del material que consume la orden cuando el
+# proceso es automático, buscado en op1 (detalle de la propia orden). El
+# proceso "Semi" es el MISMO para los 5 productos: consumo Kardex de
+# 2B01%/2B02% (ver SEMI_PATRONES_2C) — no se declara por producto porque no
+# varía.
+REGLAS_CLASIFICACION_2C = {
+    "2C01": {"automatico": "2A03%"},
+    "2C02": {},
+    "2C03": {},
+    "2C07": {"automatico": "2A10%"},
+    "2C34": {},
+}
+SEMI_PATRONES_2C = ("2B01", "2B02")
+
+
+def _clasificar_proceso_2c(tiene_automatico, tiene_semi):
+    """
+    Etiqueta de proceso ("automatico" / "semi" / "sin_clasificar") para una
+    orden de producto 2C, según REGLAS_CLASIFICACION_2C. Filtro de
+    PRESENTACIÓN: no toca num_ponderado/den_ponderado/porcentaje.
+
+    FUENTES DE DATOS DISTINTAS A PROPÓSITO (no es un descuido): la señal
+    "automatico" (`tiene_automatico`, ver REGLAS_CLASIFICACION_2C) se busca
+    en op1 — el detalle de consumo de la PROPIA orden, la misma fuente que
+    usa la regla general (CLAUDE.md: "el detalle de cada orden ya contiene
+    solo lo que esa orden realmente consumió"). La señal "semi"
+    (`tiene_semi`) se busca en Kardex (detalle_kardex, ya filtrado por
+    _en_lista_blanca_detalle_kardex), porque el consumo 2B01/2B02 de las
+    órdenes 2C nunca aparece en op1 — Kardex es la ÚNICA fuente que lo
+    registra. No existe una fuente común a ambas señales; usar la misma
+    fuente para las dos no es una opción.
+
+    Que sean fuentes distintas es una MEJORA, no una inconsistencia: op1
+    captura casos donde el consumo 2A03/2A10 de la orden NUNCA llegó a
+    replicarse en Kardex. Diagnóstico read-only confirmado sobre 2C01
+    (ene-jul 2026): de las 435 órdenes con 2A03 en op1 (el número que
+    reproduce esta función), 10 no tienen NINGUNA fila en Kardex (las 3
+    tablas) con patrón 2A03%/2B01%/2B02% — una clasificación que dependiera
+    SOLO de Kardex las habría dejado "sin_clasificar" por error, pese a que
+    su propio detalle de producción (op1) sí registra el consumo automático.
+    Ese resultado (10) es la reconstrucción más fiel que se pudo hacer de la
+    metodología de un diagnóstico anterior a esta implementación, que había
+    reportado 425 para "automático" en 2C01 con un criterio no
+    documentado con precisión (el script de ese diagnóstico ya no existe) —
+    la diferencia entre 10 y 425 no se pudo reconciliar en detalle, y no es
+    necesario para lo que importa aquí: bajo cualquier variante que se probó
+    (con o sin exigir ausencia en Kardex), las 435 órdenes de esta función
+    SIEMPRE incluyen el superconjunto correcto — la pregunta de negocio es
+    "¿la orden consumió 2A03/2A10?", no "¿ese consumo está ausente de
+    Kardex?"; Kardex registrando el mismo consumo no invalida que la orden
+    lo haya consumido.
+
+    Caso mixto (ambas señales presentes): no observado en el diagnóstico (0
+    casos en los 5 productos, ene-jul 2026); se prioriza "automatico" por
+    diseño para no perder la señal más fuerte si algún día aparece uno real.
+    """
+    if tiene_automatico:
+        return "automatico"
+    if tiene_semi:
+        return "semi"
+    return "sin_clasificar"
+
+
 def _consultar_ordenes(form, excluir_productos=True):
     """
     Ejecuta las consultas de cabecera (según el modo del filtro) y detalle, y
@@ -1485,17 +1640,19 @@ def _consultar_ordenes(form, excluir_productos=True):
                 if not _es_pp_film_2a10(fila.get("COD"), fila.get("NOM"))
             ]
 
-        # El detalle (op1) se trae para las órdenes encontradas en la cabecera.
+        # El detalle (op1) se trae para las órdenes encontradas en la cabecera,
+        # EN LOTES (ver CHUNK_SIZE_IN / _fetch_por_ops_en_lotes): un rango de
+        # fechas amplio puede juntar miles de OPs, y un solo IN con un
+        # marcador por orden revienta el límite ~2100 parámetros del driver
+        # ODBC (confirmado con 2C01 ene-jul 2026, 2488 órdenes).
         ops = [fila["OP"] for fila in cabecera_filas]
-        if ops:
-            marcadores = ", ".join(["?"] * len(ops))
-            sql_detalle = (
+        detalle_filas = _fetch_por_ops_en_lotes(
+            cursor, ops,
+            lambda marcadores: (
                 f"SELECT {DETALLE_COLUMNAS} FROM op1 "
                 f"WHERE OP IN ({marcadores}) AND (COD LIKE '2A0%' OR COD LIKE '2A62%')"
-            )
-            detalle_filas = _fetch_dicts(cursor, sql_detalle, ops)
-        else:
-            detalle_filas = []
+            ),
+        )
 
         # Suma de CANT1 (consumo 2A0%+2A62%) por cada OP, para el desperdicio.
         sumas_2a = {op: _sumar_cant1_2a(cursor, op) for op in ops}
@@ -1522,6 +1679,32 @@ def _consultar_ordenes(form, excluir_productos=True):
             for op in ops
             if _regla_desperdicio(cod_por_op.get(op)) is _regla_farmaceutica
         }
+
+        # Detección "Automático" (op1) para la clasificación de productos 2C
+        # (ver REGLAS_CLASIFICACION_2C) — SOLO se consulta si el resultado
+        # tiene órdenes de un prefijo con regla "automatico" registrada. La
+        # señal "Semi" no necesita consulta aparte: ya viaja en
+        # detalle_kardex (lista blanca 2B, ver más abajo).
+        ops_automatico_2c = set()
+        for prefijo, regla in REGLAS_CLASIFICACION_2C.items():
+            patron_auto = regla.get("automatico")
+            if not patron_auto:
+                continue
+            ops_prefijo = [
+                op for op in ops
+                if str(cod_por_op.get(op) or "").upper().startswith(prefijo)
+            ]
+            if not ops_prefijo:
+                continue
+            # En lotes por el mismo límite ODBC (ver CHUNK_SIZE_IN): 2C01
+            # solo ya junta miles de OPs en un rango de varios meses.
+            filas_auto = _fetch_por_ops_en_lotes(
+                cursor, ops_prefijo,
+                lambda marcadores: f"SELECT DISTINCT OP FROM op1 WHERE OP IN ({marcadores}) AND COD LIKE ?",
+                params_extra=[patron_auto],
+            )
+            for fila in filas_auto:
+                ops_automatico_2c.add(fila["OP"])
         cursor.close()
     finally:
         if conn is not None:
@@ -1560,6 +1743,20 @@ def _consultar_ordenes(form, excluir_productos=True):
             num_kardex=num_k, den_kardex=den_k, n_filas_des=n_des,
             n_filas_kardex_usadas=n_usadas, unidad_kardex=unidad_k,
             tabla_kardex=tabla_k)
+
+        # Clasificación Automático/Semi-automático (filtro de presentación,
+        # ver REGLAS_CLASIFICACION_2C) — solo para los 5 productos 2C de la
+        # tabla; para cualquier otro producto queda en None (sin filtro).
+        prefijo_cod = str(cod or "").upper()[:4]
+        if prefijo_cod in REGLAS_CLASIFICACION_2C:
+            tiene_automatico = op in ops_automatico_2c
+            tiene_semi = any(
+                str(f.get("COD") or "").upper().startswith(SEMI_PATRONES_2C)
+                for f in orden["detalle_kardex"]
+            )
+            orden["proceso_2c"] = _clasificar_proceso_2c(tiene_automatico, tiene_semi)
+        else:
+            orden["proceso_2c"] = None
 
     # Ordenar por número de OP para una salida estable.
     return [agrupado[k] for k in sorted(agrupado)]
@@ -2208,6 +2405,7 @@ def _ordenes_data_json(ordenes):
             "desperdicio_kg": _num(desp.get("desperdicio_kg")),
             "unidad": desp.get("unidad"),
             "motivo": desp.get("motivo"),
+            "proceso_2c": orden.get("proceso_2c"),
         })
     return datos
 
@@ -2250,6 +2448,13 @@ def ordenes_produccion_consultar():
         usos_map = cargar_usos() if mostrar_uso else {}
     except UsosError:
         usos_map = {}
+    # Filtro "Proceso" (Automático/Semi-automático/Sin clasificar, ver
+    # REGLAS_CLASIFICACION_2C): visible solo si AL MENOS una orden del
+    # resultado quedó clasificada (orden["proceso_2c"] no es None) — eso
+    # ocurre únicamente para los 5 productos 2C de la tabla, en cualquier
+    # modo de búsqueda (producto u orden), sin tener que adivinar el prefijo
+    # consultado.
+    mostrar_proceso_2c = any(o.get("proceso_2c") is not None for o in ordenes)
     return render_template(
         "ordenes_resultado.html",
         error=None,
@@ -2261,6 +2466,7 @@ def ordenes_produccion_consultar():
         min_ordenes_kpi=MIN_ORDENES_KPI,
         mostrar_uso=mostrar_uso,
         usos_map=usos_map,
+        mostrar_proceso_2c=mostrar_proceso_2c,
     ), 200
 
 
@@ -2752,18 +2958,18 @@ def _diagnostico_2a01_cant(cursor, ops):
     que es lo único que usa el cálculo real vía _sumar_cant1_patron) de las
     filas de mezcla 2A01% para las órdenes 2A02 dadas, para poder comparar
     Σ(2A01 CANT) contra CANTE (ver 4.4). Solo lectura, parametrizada (marcador
-    por cada OP); el patrón '2A01%' va fijo en el SQL (no es entrada de
-    usuario). No la usa el cálculo real ni cambia ningún resultado existente.
+    por cada OP, EN LOTES vía _fetch_por_ops_en_lotes -- ver CHUNK_SIZE_IN);
+    el patrón '2A01%' va fijo en el SQL (no es entrada de usuario). No la usa
+    el cálculo real ni cambia ningún resultado existente.
     Devuelve {OP: [filas]}.
     """
-    if not ops:
-        return {}
-    marcadores = ", ".join(["?"] * len(ops))
-    sql = (
-        f"SELECT OP, COD, CANT, CANT1 FROM op1 "
-        f"WHERE OP IN ({marcadores}) AND COD LIKE '2A01%'"
+    filas = _fetch_por_ops_en_lotes(
+        cursor, ops,
+        lambda marcadores: (
+            f"SELECT OP, COD, CANT, CANT1 FROM op1 "
+            f"WHERE OP IN ({marcadores}) AND COD LIKE '2A01%'"
+        ),
     )
-    filas = _fetch_dicts(cursor, sql, ops)
     por_op = {}
     for f in filas:
         por_op.setdefault(f["OP"], []).append(f)

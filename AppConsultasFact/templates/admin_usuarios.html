@@ -10,7 +10,8 @@
     {% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
     {% if mensaje %}<div class="alert alert-success">{{ mensaje }}</div>{% endif %}
 
-    {% call ui.card('Usuarios registrados', usuarios|length ~ ' cuenta(s)', pad='0') %}
+    {% set boton_crear %}<button type="button" class="btn btn-primary" data-modal-abrir="modal-crear-usuario">{{ ui.icon('usuario-mas') }}Crear usuario</button>{% endset %}
+    {% call ui.card('Usuarios registrados', usuarios|length ~ ' cuenta(s)', pad='0', accion=boton_crear) %}
         {% if usuarios %}
         <div class="tabla-wrap">
             <table>
@@ -44,22 +45,37 @@
         {% endif %}
     {% endcall %}
 
-    <form method="POST" action="{{ url_for('admin_usuarios_crear') }}">
-        {% call ui.card('Crear usuario', 'El usuario deberá cambiar su contraseña en el primer ingreso') %}
-            <div class="form-grid">
-                {{ ui.field('Usuario', 'nombre', required=true) }}
-                {{ ui.field('Contraseña inicial', 'password', tipo='password', required=true) }}
-                <div class="field">
-                    <label class="field-label" for="f-rol">Rol</label>
-                    <select class="input" id="f-rol" name="rol">
-                        <option value="consulta">consulta</option>
-                        <option value="admin">admin</option>
-                    </select>
-                </div>
-            </div>
-            <div class="form-actions">
-                {{ ui.btn('Crear usuario', submit=true, ico='usuario-mas') }}
-            </div>
-        {% endcall %}
-    </form>
+    {# Formulario de creación, dentro de un modal oculto por defecto (mismo
+       patrón que el overlay de carga, ver base.html). Se reabre solo si el
+       error viene de un POST (ej. usuario duplicado) -- así un error de
+       CARGA en un GET normal (si lo hubiera) no abre el modal solo. No se
+       distingue "error de crear" vs "error de eliminar" porque ambos
+       comparten la misma variable `error` en app.py (no se tocó el
+       backend); un error al eliminar también reabriría este modal vacío,
+       aceptado como costo menor -- el mensaje ya se ve arriba en el alert. #}
+    <div class="modal-overlay" id="modal-crear-usuario"{% if not (error and request.method == 'POST') %} hidden{% endif %}>
+        <div class="modal-content">
+            <button type="button" class="modal-cerrar" data-modal-cerrar aria-label="Cerrar">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M6 6l12 12M6 18L18 6"/></svg>
+            </button>
+            <form method="POST" action="{{ url_for('admin_usuarios_crear') }}">
+                {% call ui.card('Crear usuario', 'El usuario deberá cambiar su contraseña en el primer ingreso') %}
+                    <div class="form-grid">
+                        {{ ui.field('Usuario', 'nombre', required=true) }}
+                        {{ ui.field('Contraseña inicial', 'password', tipo='password', required=true) }}
+                        <div class="field">
+                            <label class="field-label" for="f-rol">Rol</label>
+                            <select class="input" id="f-rol" name="rol">
+                                <option value="consulta">consulta</option>
+                                <option value="admin">admin</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="form-actions">
+                        {{ ui.btn('Crear usuario', submit=true, ico='usuario-mas') }}
+                    </div>
+                {% endcall %}
+            </form>
+        </div>
+    </div>
 {% endblock %}
