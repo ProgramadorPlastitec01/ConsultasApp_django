@@ -1,12 +1,35 @@
+# --- Python ---
+__pycache__/
+*.pyc
+*.pyo
+
+# --- Entornos virtuales (cualquier ubicacion: raiz, consultas_fact_django/env, etc.) ---
+env/
+venv/
+.venv/
+
+# --- Secretos / configuracion local (NUNCA subir) ---
 .env
+*.env
+!.env.example
+.claude/settings.local.json
+
+# --- Datos propios de Flask (persistencia en archivos, cifrados o sensibles) ---
 usuarios.json
 usuarios.json.lock
 .usuarios_*.tmp
-__pycache__/
-*.pyc
-venv/
-.venv/
 clientes.dat
+clientes.dat.lock
+.clientes_*.tmp
 usos.json
 usos.json.lock
 .usos_*.tmp
+*.dat
+*.key
+
+# --- Bases de datos locales / logs / temporales ---
+db.sqlite3
+*.log
+*.bak
+*.old
+.DS_Store

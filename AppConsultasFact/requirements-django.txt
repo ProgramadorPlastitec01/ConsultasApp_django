@@ -1,0 +1,51 @@
+# Dependencias del proyecto Django (consultas_fact_django/), FASE 1 en
+# adelante del plan de migracion (ver PLAN_MIGRACION_DJANGO.md). Convive con
+# requirements.txt (Flask) mientras ambas apps corren en paralelo (Fase 6) --
+# no se mezclan en un solo archivo a proposito.
+Django==5.2
+# Adaptador PostgreSQL para el ORM de Django (paquete recomendado por Django
+# 4.2+; usa psycopg v3, no psycopg2). Variante [binary]: trae libpq
+# compilada, no requiere headers de desarrollo en el servidor.
+psycopg[binary]==3.2.10
+# Lee la configuracion desde el .env (mismo archivo que ya usa Flask con
+# python-dotenv) de forma idiomatica en Django.
+django-environ==0.13.0
+# Backend de plantillas (Fase 4): renderiza las MISMAS plantillas Jinja2 que
+# ya usa Flask (ver core/jinja2_env.py) -- dependencia REAL, sin esto Django
+# ni siquiera arranca (settings.py configura django.template.backends.
+# jinja2.Jinja2). Faltaba en este archivo -- detectado en auditoria.
+Jinja2==3.1.6
+# Acceso de solo lectura a Factory/Tagslogic (mismo driver que ya usa app.py).
+pyodbc==5.3.0
+# Dependencia TRANSITIVA real: ordenes/presentacion.py, productos_clientes/
+# views.py y los comandos importar_* reutilizan directamente usuarios.py/
+# clientes.py/usos.py (los modulos de Flask en la raiz del repo, ver
+# PENDIENTES.md D7/D11) -- esos modulos usan portalocker para el lock de
+# archivo. Sin esto, Django ni siquiera arranca (ModuleNotFoundError).
+# Detectado en auditoria probando la instalacion desde un venv limpio.
+portalocker==3.2.0
+# Cifrado de la lista de clientes por producto (misma libreria/clave que ya
+# usa clientes.py en Flask -- ver productos_clientes/cifrado.py).
+cryptography==48.0.0
+# SOLO para cuentas/hashers.py: verificar (no crear) hashes scrypt heredados
+# de usuarios.json durante la transicion -- ver ese modulo. Candidato a
+# quitarse cuando ya no queden hashes con el prefijo "werkzeugscrypt$".
+Werkzeug==3.0.3
+# Exportacion (Fase 4): mismas librerias/version que ya usa Flask.
+openpyxl==3.1.5
+reportlab==5.0.0
+# Servidor WSGI de produccion (Fase 6) -- mismo patron que Flask (Gunicorn
+# tras Nginx, gestionado por systemd). Solo corre en Linux (usa os.fork);
+# no es necesario para desarrollo local en Windows.
+gunicorn==26.0.0
+
+# Ya preinstalados en el entorno de este equipo, NO usados todavia en esta
+# migracion (que es server-rendered para paridad visual exacta con Flask,
+# ver Fase 4) -- quedan disponibles para los modulos futuros fuera de
+# alcance (produccion en tiempo real, plano de planta). Se listan aqui solo
+# para que `pip install -r requirements-django.txt` reproduzca el entorno
+# real; si no se usan para cuando se despliegue, quitarlos.
+django-filter==25.2
+django-cors-headers==4.9.0
+djangorestframework==3.17.1
+djangorestframework_simplejwt==5.5.1

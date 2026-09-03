@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% import "macros.html" as ui %}
+{% block title %}Consumo de órdenes — Consultas Fact{% endblock %}
+
+{% block breadcrumb %}Consumo de órdenes / <b>Filtro de consulta</b>{% endblock %}
+{% block page_title %}Consumo de órdenes{% endblock %}
+{% block page_desc %}<p>Lista cualquier orden de producción por rango de fechas, con su detalle real (op1 o Kardex) sin calcular desperdicio.</p>{% endblock %}
+
+{% block content %}
+<form id="filtro-form" method="POST" action="{{ url_for('ordenes_consumo_consultar') }}">
+    {{ csrf_input }}
+    {% call ui.card('Rango de fechas', 'Se listan TODAS las órdenes de Factory en el rango, sin filtrar por producto') %}
+        <div class="form-grid">
+            {{ ui.field('Fecha desde', 'fecha_desde', tipo='date', required=true, autofocus=true) }}
+            {{ ui.field('Fecha hasta', 'fecha_hasta', tipo='date', required=true) }}
+        </div>
+        <div class="form-actions">
+            {{ ui.btn('Consultar', submit=true, ico='lista') }}
+        </div>
+    {% endcall %}
+</form>
+
+<div class="overlay" id="overlay-carga" hidden>
+    <div class="overlay-card">
+        <div class="spinner"></div>
+        <div class="titulo">Consultando…</div>
+        <div class="sub">Estamos trayendo las órdenes del rango. Esto puede tardar unos segundos.</div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    const form = document.getElementById('filtro-form');
+    const overlay = document.getElementById('overlay-carga');
+    form.addEventListener('submit', function () {
+        overlay.hidden = false;
+        const btn = form.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+    });
+    window.addEventListener('pageshow', function () { overlay.hidden = true; });
+</script>
+{% endblock %}

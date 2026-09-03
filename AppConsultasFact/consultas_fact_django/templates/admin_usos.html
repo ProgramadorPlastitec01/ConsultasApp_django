@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% import "macros.html" as ui %}
+{% block title %}Usos — Consultas Fact{% endblock %}
+
+{% block breadcrumb %}Administración / <b>Usos</b>{% endblock %}
+{% block page_title %}Mapeo código (2A10) → uso{% endblock %}
+{% block page_desc %}<p>Asigna a cada código de película (2A10) su uso (p. ej. "Bolsa 500mL"). Se usa en la columna "Uso" del análisis "Por producto" cuando se consulta el código 2A10. No es información sensible, no se cifra.</p>{% endblock %}
+
+{% block content %}
+    {% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
+    {% if mensaje %}<div class="alert alert-success">{{ mensaje }}</div>{% endif %}
+
+    {% set boton_crear %}<button type="button" class="btn btn-primary" data-modal-abrir="modal-crear-uso">{{ ui.icon('mas') }}Agregar código</button>{% endset %}
+    {% call ui.card('Usos registrados', usos|length ~ ' código(s)', pad='0', accion=boton_crear) %}
+        {% if usos %}
+        <div class="tabla-wrap">
+            <table>
+                <thead>
+                    <tr><th>Código</th><th>Uso</th><th>Detalle</th><th class="num">Acciones</th></tr>
+                </thead>
+                <tbody>
+                    {% for u in usos %}
+                    <tr>
+                        <td class="mono" style="font-weight:600;">{{ u.codigo }}</td>
+                        <td>{{ u.uso }}</td>
+                        <td class="cell-2">{{ u.detalle or '—' }}</td>
+                        <td class="num">
+                            <button type="button" class="btn btn-ghost btn-editar"
+                                    data-codigo="{{ u.codigo }}" data-uso="{{ u.uso }}"
+                                    data-detalle="{{ u.detalle }}">Editar</button>
+                            <form method="POST" action="{{ url_for('admin_usos_eliminar') }}"
+                                  onsubmit="return confirm('¿Quitar el uso de {{ u.codigo }}?');"
+                                  style="display:inline;">
+                                {{ csrf_input }}
+                                <input type="hidden" name="codigo" value="{{ u.codigo }}">
+                                {{ ui.btn('Quitar', submit=true, variante='danger') }}
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+            {{ ui.empty_state('Sin usos', 'Todavía no hay códigos 2A10 con uso registrado.', 'caja') }}
+        {% endif %}
+    {% endcall %}
+
+    {# Formulario de creación/edición, dentro de un modal oculto por defecto
+       (mismo patrón que el overlay de carga, ver base.html). Se reabre solo
+       si el error viene de un POST -- ver el mismo comentario en
+       admin_usuarios.html sobre por qué no se distingue "error de
+       guardar" vs "error de eliminar" (ambos comparten `error` en app.py,
+       backend no tocado). #}
+    <div class="modal-overlay" id="modal-crear-uso"{% if not (error and request.method == 'POST') %} hidden{% endif %}>
+        <div class="modal-content">
+            <button type="button" class="modal-cerrar" data-modal-cerrar aria-label="Cerrar">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M6 6l12 12M6 18L18 6"/></svg>
+            </button>
+            <form method="POST" action="{{ url_for('admin_usos_guardar') }}" id="form-uso">
+                {{ csrf_input }}
+                {% call ui.card('Agregar o editar uso', 'Si el código (4 dígitos) ya existe, se actualiza') %}
+                    <div class="form-grid">
+                        {{ ui.field('Código (4 dígitos)', 'codigo', required=true, placeholder='8047',
+                                    hint='Los últimos 4 dígitos del código completo, ej. de "2A10008047" es "8047".') }}
+                        {{ ui.field('Uso', 'uso', required=true, placeholder='Bolsa 500mL') }}
+                        {{ ui.field('Detalle (opcional)', 'detalle', placeholder='2 rollos de 220mm') }}
+                    </div>
+                    <div class="form-actions">
+                        {{ ui.btn('Guardar uso', submit=true, ico='mas') }}
+                    </div>
+                {% endcall %}
+            </form>
+        </div>
+    </div>
+{% endblock %}
+
+{% block scripts %}
+{{ super() }}
+<script>
+    // "Editar": copia la fila al formulario (upsert por código), ABRE el
+    // modal (el form ya no está visible por defecto) y enfoca. El modal
+    // genérico (abrir/cerrar/Escape/click-afuera) vive en base.html.
+    document.querySelectorAll('.btn-editar').forEach(function (b) {
+        b.addEventListener('click', function () {
+            document.getElementById('f-codigo').value = b.dataset.codigo || '';
+            document.getElementById('f-uso').value = b.dataset.uso || '';
+            document.getElementById('f-detalle').value = b.dataset.detalle || '';
+            document.getElementById('modal-crear-uso').hidden = false;
+            document.getElementById('f-uso').focus();
+        });
+    });
+</script>
+{% endblock %}

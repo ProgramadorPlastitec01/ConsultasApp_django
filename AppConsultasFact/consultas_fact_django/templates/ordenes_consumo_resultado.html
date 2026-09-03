@@ -1,0 +1,266 @@
+{% extends "base.html" %}
+{% import "macros.html" as ui %}
+{% block title %}Consumo de órdenes — Resultado{% endblock %}
+
+{% block breadcrumb %}Consumo de órdenes / <b>Resultado</b>{% endblock %}
+{% block topbar_acts %}
+    {{ ui.btn('Nueva consulta', href=url_for('ordenes_consumo'), variante='ghost', ico='filtro') }}
+    {% if not error and ordenes|length > 0 %}
+    <form method="POST" action="{{ url_for('ordenes_consumo_exportar') }}" style="display:inline-flex;">
+        {{ csrf_input }}
+        <input type="hidden" name="fecha_desde" value="{{ filtro.fecha_desde }}">
+        <input type="hidden" name="fecha_hasta" value="{{ filtro.fecha_hasta }}">
+        <button type="submit" class="btn btn-excel">{{ ui.icon('descargar') }}Exportar Excel</button>
+    </form>
+    {% endif %}
+{% endblock %}
+
+{% block page_title %}Resultado{% endblock %}
+{% block page_desc %}
+    {% if filtro %}
+    <p>
+        {{ filtro.fecha_desde }} a {{ filtro.fecha_hasta }}
+        {% if not error %} · {{ ordenes|length }} orden(es) encontrada(s) en total{% endif %}
+    </p>
+    {% endif %}
+{% endblock %}
+
+{% block content %}
+{% if error %}
+    <div class="alert alert-error"><strong>Error:</strong> {{ error }}{% if traceback %}<pre>{{ traceback }}</pre>{% endif %}</div>
+{% elif ordenes|length == 0 %}
+    {% call ui.card() %}
+        {{ ui.empty_state('Sin resultados',
+            'No se encontraron órdenes en ese rango de fechas. Ajusta las fechas e intenta de nuevo.',
+            'inbox') }}
+    {% endcall %}
+{% else %}
+
+<div class="buscador">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+    <input type="text" id="buscar-consumo" placeholder="Buscar por OP, código o nombre…" autocomplete="off">
+</div>
+
+{% call ui.card('Órdenes en el rango', 'Clic en una fila para ver su detalle real (op1 o Kardex), sin cálculo de desperdicio', pad='0') %}
+    <div class="tabla-wrap">
+        <table class="acordeon">
+            <thead><tr>
+                <th>OP</th><th>{{ 'COD'|label }}</th><th>{{ 'NOM'|label }}</th>
+                <th class="num">{{ 'CANTE'|label }}</th><th>{{ 'FECHA_I'|label }}</th><th>{{ 'FECHA_T'|label }}</th>
+            </tr></thead>
+            <tbody id="tbody-consumo"></tbody>
+        </table>
+    </div>
+    <div class="paginacion" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; padding:14px 17px; border-top:1px solid var(--borde);">
+        <div class="pagi-tam" style="display:flex; align-items:center; gap:4px;">
+            <span class="cell-2" style="margin-right:4px;">Por página:</span>
+            <button type="button" class="fpill active" data-tam="10">10</button>
+            <button type="button" class="fpill" data-tam="20">20</button>
+            <button type="button" class="fpill" data-tam="50">50</button>
+            <button type="button" class="fpill" data-tam="100">100</button>
+        </div>
+        <div class="pagi-nav" style="display:flex; align-items:center; gap:10px;">
+            <button type="button" class="btn btn-ghost" id="pagi-prev">Anterior</button>
+            <span id="pagi-info" class="cell-2"></span>
+            <button type="button" class="btn btn-ghost" id="pagi-next">Siguiente</button>
+        </div>
+    </div>
+{% endcall %}
+
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{{ super() }}
+<script>
+    const ORDENES_DATA = {{ ordenes_data | tojson }};
+
+    // Mismas etiquetas que COLUMN_LABELS (ordenes/presentacion.py) + las 2
+    // columnas de Kardex que ahí se muestran literales (VMP, DES) -- ver
+    // ordenes_resultado.html para el precedente de paridad Python/JS.
+    const ETIQUETAS = {
+        OP: 'Orden', COD: 'Código', CANTP: 'Cant. Programada', CANTE: 'Cant. Entregada',
+        CANTM: 'Cant. Merma', NOM: 'Nombre', CMP: 'Componente', FECHA_I: 'Fecha Inicio',
+        FECHA_T: 'Fecha Término', NOTA: 'Nota', CANT: 'Cantidad', DOC: 'Documento',
+        LOTE: 'Lote', CANT1: 'Cantidad 1', VENCE: 'Vencimiento', OP_OC: 'Orden',
+        VMP: 'VMP', DES: 'DES',
+        // Consumo teórico vs real (MASTER/MASTER1, EMP001_PROD) -- ver PENDIENTES.md.
+        DESCRIP_MASTER1: 'Descripción (Master1)', CONSUMO_TEORICO: 'Consumo teórico',
+        PCT_EXCEDENTE: '% Excedente',
+    };
+    const CABECERA_ORDEN = ['OP', 'COD', 'CANTP', 'CANTE', 'CANTM', 'NOM', 'CMP', 'FECHA_I', 'FECHA_T', 'NOTA'];
+    const CHEV = '<span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 6l6 6-6 6"/></svg></span>';
+
+    function escapeHtml(s) {
+        return String(s).replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    }
+    function celda(v) { return (v === null || v === undefined || v === '') ? '—' : escapeHtml(v); }
+
+    function normaliza(s) {
+        return (s || '').toString().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+    }
+    ORDENES_DATA.forEach(function (o) {
+        o._texto = normaliza(o.OP + ' ' + (o.COD || '') + ' ' + (o.NOM || ''));
+    });
+
+    // --- Filtro en vivo + paginación por escala (10/20/50/100) -- todo en
+    // cliente, ORDENES_DATA ya está completo en memoria (el listado es una
+    // sola consulta liviana; el detalle de cada orden sigue cargándose
+    // aparte, bajo demanda, al expandir). ---
+    let filtrados = ORDENES_DATA;
+    let paginaActual = 1;
+    let tamanoPagina = 10;
+
+    function totalPaginas() {
+        return Math.max(1, Math.ceil(filtrados.length / tamanoPagina));
+    }
+
+    function filaHtml(o) {
+        const cabItems = CABECERA_ORDEN.map(function (k) {
+            return '<div class="campo"><span class="label">' + escapeHtml(ETIQUETAS[k] || k)
+                + '</span><span class="value">' + celda(o[k]) + '</span></div>';
+        }).join('');
+        return '<tr class="acc-row" data-op="' + o.OP + '">'
+            + '<td>' + CHEV + '<span class="mono">' + o.OP + '</span></td>'
+            + '<td class="mono">' + celda(o.COD) + '</td>'
+            + '<td>' + celda(o.NOM) + '</td>'
+            + '<td class="num mono">' + celda(o.CANTE) + '</td>'
+            + '<td class="mono">' + celda(o.FECHA_I) + '</td>'
+            + '<td class="mono">' + celda(o.FECHA_T) + '</td>'
+            + '</tr>'
+            + '<tr class="acc-detail" hidden><td colspan="6"><div class="acc-inner">'
+            + '<div class="sec-label">Cabecera</div>'
+            + '<div class="cabecera-grid caja-cabecera">' + cabItems + '</div>'
+            + '<div class="sec-label sec-label-detalle">Detalle real (op1 / Kardex, sin condiciones)</div>'
+            + '<div class="detalle-crudo" data-cargado="0"><p class="muted">Cargando…</p></div>'
+            + '</div></td></tr>';
+    }
+
+    function renderPagina() {
+        const totalPag = totalPaginas();
+        if (paginaActual > totalPag) paginaActual = totalPag;
+        const inicio = (paginaActual - 1) * tamanoPagina;
+        const pagina = filtrados.slice(inicio, inicio + tamanoPagina);
+
+        const tbody = document.getElementById('tbody-consumo');
+        tbody.innerHTML = pagina.length
+            ? pagina.map(filaHtml).join('')
+            : '<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">Sin órdenes que coincidan con la búsqueda.</td></tr>';
+
+        document.getElementById('pagi-info').textContent =
+            'Página ' + paginaActual + ' de ' + totalPag + ' · ' + filtrados.length + ' orden(es)';
+        document.getElementById('pagi-prev').disabled = paginaActual <= 1;
+        document.getElementById('pagi-next').disabled = paginaActual >= totalPag;
+    }
+
+    function aplicarFiltro() {
+        const q = normaliza(document.getElementById('buscar-consumo').value.trim());
+        filtrados = q === '' ? ORDENES_DATA : ORDENES_DATA.filter(function (o) {
+            return o._texto.indexOf(q) !== -1;
+        });
+        paginaActual = 1;
+        renderPagina();
+    }
+
+    document.getElementById('buscar-consumo').addEventListener('input', aplicarFiltro);
+
+    document.querySelectorAll('.pagi-tam .fpill').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            tamanoPagina = parseInt(btn.dataset.tam, 10);
+            document.querySelectorAll('.pagi-tam .fpill').forEach(function (b) {
+                b.classList.toggle('active', b === btn);
+            });
+            paginaActual = 1;
+            renderPagina();
+        });
+    });
+    document.getElementById('pagi-prev').addEventListener('click', function () {
+        if (paginaActual > 1) { paginaActual--; renderPagina(); }
+    });
+    document.getElementById('pagi-next').addEventListener('click', function () {
+        if (paginaActual < totalPaginas()) { paginaActual++; renderPagina(); }
+    });
+
+    renderPagina();
+
+    // --- Acordeón + carga bajo demanda del detalle crudo (op1/Kardex) ---
+    // Delegado en document: funciona igual sobre filas creadas dinámicamente
+    // por renderPagina() (no hace falta re-cablear al cambiar de página).
+    const ETIQUETAS_DETALLE = ETIQUETAS;
+
+    function celdaDetalle(col, v) {
+        if (col === 'PCT_EXCEDENTE' && v !== null && v !== undefined) {
+            return escapeHtml(v) + '%';
+        }
+        return celda(v);
+    }
+
+    // Columnas ocultas por fuente (solo presentacion -- se siguen pidiendo y
+    // recibiendo del backend igual, no se tocan las columnas de la consulta
+    // SQL). Documento/Componente/Vencimiento ocultas en AMBAS fuentes, para
+    // ahorrar espacio y dejar ver mejor las columnas nuevas de consumo
+    // teorico (op1 es la unica fuente donde CMP/VENCE existen realmente).
+    const COLUMNAS_OCULTAS = { kardex: ['DOC', 'CMP', 'VENCE'], op1: ['DOC', 'CMP', 'VENCE'] };
+
+    function tablaDetalleHtml(filas, fuente) {
+        if (!filas.length) return '<p class="muted">Sin filas de detalle para esta orden.</p>';
+        const ocultas = COLUMNAS_OCULTAS[fuente] || [];
+        const columnas = Object.keys(filas[0]).filter(function (c) { return ocultas.indexOf(c) === -1; });
+        const encabezados = columnas.map(function (c) { return '<th>' + escapeHtml(ETIQUETAS_DETALLE[c] || c) + '</th>'; }).join('');
+        const filasHtml = filas.map(function (f) {
+            return '<tr>' + columnas.map(function (c) { return '<td class="mono">' + celdaDetalle(c, f[c]) + '</td>'; }).join('') + '</tr>';
+        }).join('');
+        return '<div class="tabla-wrap"><table><thead><tr>' + encabezados + '</tr></thead><tbody>' + filasHtml + '</tbody></table></div>';
+    }
+
+    function cargarDetalle(op, detalleFila) {
+        const cont = detalleFila.querySelector('.detalle-crudo');
+        if (!cont || cont.dataset.cargado === '1') return;
+        cont.dataset.cargado = '1';
+        fetch('/ordenes-consumo/ver/' + op)
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+                if (data.error) {
+                    cont.innerHTML = '<div class="alert alert-error">' + escapeHtml(data.error) + '</div>';
+                    cont.dataset.cargado = '0';
+                    return;
+                }
+                const fuenteTxt = data.fuente === 'kardex'
+                    ? 'Kardex' + (data.tabla_kardex ? ' (' + data.tabla_kardex + ')' : '')
+                    : 'op1';
+                cont.innerHTML = '<p class="muted">Fuente: ' + escapeHtml(fuenteTxt) + ' · ' + data.filas.length + ' fila(s)</p>'
+                    + tablaDetalleHtml(data.filas, data.fuente);
+
+                // "Lotes teoricos" (CANTE / LMIN de MASTER, EMP001_PROD) se
+                // agrega a la grilla de Cabecera solo cuando llega el
+                // detalle -- requiere una consulta aparte (ver
+                // _calcular_consumo_teorico), no esta disponible en
+                // ORDENES_DATA (dataset liviano del listado inicial).
+                const grid = detalleFila.querySelector('.cabecera-grid');
+                if (grid) {
+                    const valorLotes = (data.lotes_teoricos === null || data.lotes_teoricos === undefined)
+                        ? '—' + (data.motivo_lotes ? ' (' + escapeHtml(data.motivo_lotes) + ')' : '')
+                        : escapeHtml(data.lotes_teoricos);
+                    grid.insertAdjacentHTML('beforeend',
+                        '<div class="campo"><span class="label">Lotes teóricos</span><span class="value">' + valorLotes + '</span></div>');
+                }
+            })
+            .catch(function () {
+                cont.innerHTML = '<div class="alert alert-error">No se pudo cargar el detalle. Intenta de nuevo.</div>';
+                cont.dataset.cargado = '0';
+            });
+    }
+
+    document.addEventListener('click', function (ev) {
+        const row = ev.target.closest('.acc-row');
+        if (!row) return;
+        const detalle = row.nextElementSibling;
+        if (!detalle || !detalle.classList.contains('acc-detail')) return;
+        const abierto = row.classList.toggle('open');
+        detalle.hidden = !abierto;
+        if (abierto) cargarDetalle(row.dataset.op, detalle);
+    });
+</script>
+{% endblock %}
