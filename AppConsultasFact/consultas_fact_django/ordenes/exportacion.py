@@ -87,7 +87,7 @@ def _generar_excel_consumo(filas_export):
     .xlsx en memoria del módulo "Consumo de órdenes" (botón "Excel", ver
     PENDIENTES.md) -- FORMATO PECULIAR pedido explícitamente: NO una fila
     por orden, sino una fila por cada ítem de detalle real (op1 o Kardex),
-    con la cabecera de la OP (más LMP/Materiales, LMO/Mano de obra, LCF/CF
+    con la cabecera de la OP (más CMP/Materiales, CMO/Mano de obra, CCF/CF
     y su Total) REPETIDA en cada fila. Una orden con 3 ítems de detalle
     genera 3 filas seguidas con la misma cabecera y un ítem distinto cada
     vez -- confirmado con Rodrigo (no es la forma habitual "una fila por
@@ -101,8 +101,27 @@ def _generar_excel_consumo(filas_export):
     órdenes sin ningún ítem de detalle (decisión de negocio confirmada), y
     ya trae la comparación teórica (MASTER/MASTER1, en un solo lote de
     consultas -- ver `_anexar_consumo_teorico_lote`): "Lotes teóricos" por
-    cabecera y "Consumo teórico"/"% Excedente"/"Descripción (Master1)" por
-    ítem, mismos campos que se ven al expandir una orden en pantalla.
+    cabecera y "Consumo teórico"/"% Excedente" por ítem, mismos campos que
+    se ven al expandir una orden en pantalla.
+
+    "Descripción del código" (columna "NOMBRE_COMPONENTE" del detalle --
+    JOIN contra MAESTRO, catálogo de productos de la MISMA base Factory/
+    EMP001_INV, al consultar op1/Kardex) va INMEDIATAMENTE al lado de
+    "Código (Detalle)" -- a propósito, no al final junto con el resto de
+    la comparación teórica: es el nombre del código del ítem, para poder
+    identificarlo (el código solo no se entendía, pedido explícito de
+    negocio, ver PENDIENTES.md). Se descartó MASTER1.DESCRIP (EMP001_PROD)
+    como fuente porque viene vacío para la mayoría de códigos reales
+    (confirmado con evidencia real) -- MAESTRO sí lo tiene, y no depende de
+    si el % Excedente se pudo calcular.
+
+    "Materiales (CMP)" usa la columna `CMP` de OP -- confirmado con 5
+    órdenes reales que `CMP`/`CMO`/`CCF` son EXACTAMENTE iguales a
+    `LMP`/`LMO`/`LCF` (columnas gemelas en OP); se usan estas por pedido
+    explícito de negocio, sin traer las otras 3 por separado. Las columnas
+    "Componente (OP)"/"Componente (Detalle)" (mismo campo `CMP`, de la
+    cabecera y del detalle op1) se quitaron del Excel a pedido explícito
+    de negocio -- no aportan información distinta de "Materiales (CMP)".
     """
     wb = Workbook()
     ws = wb.active
@@ -114,13 +133,14 @@ def _generar_excel_consumo(filas_export):
 
     encabezados = [
         "OP", "Código", "Nombre", "Cant. Programada", "Cant. Entregada", "Cant. Merma",
-        "Componente (OP)", "Fecha Inicio", "Fecha Término", "Nota",
-        "Materiales (LMP)", "Mano de obra (LMO)", "CF (LCF)", "Total",
+        "Fecha Inicio", "Fecha Término", "Nota",
+        "Materiales (CMP)", "Mano de obra (CMO)", "CF (CCF)", "Total",
         "Lotes teóricos",
         "Fuente",
-        "Código (Detalle)", "Cantidad (Detalle)", "Documento", "Lote",
-        "Componente (Detalle)", "Cantidad 1", "Vencimiento", "VMP", "DES",
-        "Descripción (Master1)", "Consumo teórico", "% Excedente",
+        "Código (Detalle)", "Descripción del código",
+        "Cantidad (Detalle)", "Documento", "Lote",
+        "Cantidad 1", "Vencimiento", "VMP", "DES",
+        "Consumo teórico", "% Excedente",
     ]
     for i, texto in enumerate(encabezados, start=1):
         c = ws.cell(row=1, column=i, value=texto)
@@ -128,8 +148,8 @@ def _generar_excel_consumo(filas_export):
         c.fill = header_fill
         c.alignment = left
 
-    COL_FECHA_I, COL_FECHA_T = 8, 9
-    COL_PCT_EXCEDENTE = 28
+    COL_FECHA_I, COL_FECHA_T = 7, 8
+    COL_PCT_EXCEDENTE = 26
 
     fila = 2
     for registro in filas_export:
@@ -145,19 +165,18 @@ def _generar_excel_consumo(filas_export):
 
         valores = [
             cab.get("OP"), cab.get("COD"), cab.get("NOM"),
-            cab.get("CANTP"), cab.get("CANTE"), cab.get("CANTM"), cab.get("CMP"),
+            cab.get("CANTP"), cab.get("CANTE"), cab.get("CANTM"),
             fecha_i, fecha_t, cab.get("NOTA"),
-            cab.get("LMP"), cab.get("LMO"), cab.get("LCF"), cab.get("TOTAL_COSTO"),
+            cab.get("CMP"), cab.get("CMO"), cab.get("CCF"), cab.get("TOTAL_COSTO"),
             cab.get("LOTES_TEORICOS"),
             "Kardex" if es_kardex else "op1",
-            det.get("COD"), det.get("CANT"), det.get("DOC"), det.get("LOTE"),
-            None if es_kardex else det.get("CMP"),
+            det.get("COD"), det.get("NOMBRE_COMPONENTE"),
+            det.get("CANT"), det.get("DOC"), det.get("LOTE"),
             None if es_kardex else det.get("CANT1"),
             None if es_kardex else det.get("VENCE"),
             det.get("VMP") if es_kardex else None,
             det.get("DES") if es_kardex else None,
-            registro.get("DESCRIP_MASTER1"), registro.get("CONSUMO_TEORICO"),
-            registro.get("PCT_EXCEDENTE"),
+            registro.get("CONSUMO_TEORICO"), registro.get("PCT_EXCEDENTE"),
         ]
         for i, valor in enumerate(valores, start=1):
             celda = ws.cell(row=fila, column=i, value=valor)
@@ -167,11 +186,11 @@ def _generar_excel_consumo(filas_export):
                 celda.number_format = '0.00"%"'
         fila += 1
 
-    anchos = [10, 14, 30, 14, 14, 12, 16, 14, 14, 24,
+    anchos = [10, 14, 30, 14, 14, 12, 14, 14, 24,
               14, 14, 12, 14, 13,
               9,
-              16, 16, 14, 12, 18, 12, 14, 12, 24,
-              30, 15, 13]
+              16, 30, 16, 14, 12, 12, 14, 12, 24,
+              15, 13]
     for i, ancho in enumerate(anchos, start=1):
         ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = ancho
     ws.freeze_panes = "A2"

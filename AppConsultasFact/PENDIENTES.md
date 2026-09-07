@@ -1190,6 +1190,217 @@ exclusiones (fila propia de la OP, componente sin `MASTER1`). Excel de
 28 columnas verificado con openpyxl y por descarga HTTP real.
 `check`/`smoke_test`/46 tests en verde.
 
+### Nombre del código en el detalle (MASTER1.DESCRIP) — 04-sep-2026
+
+Hallazgo de pruebas de usuario: el código del ítem de detalle (op1/Kardex)
+no se entendía sin su nombre — ni op1 ni Kardex traen una columna de
+descripción. `MASTER1.DESCRIP` (misma tabla ya usada para el consumo
+teórico, base EMP001_PROD) sí la tiene, indexada por el mismo par
+(CODP=código de la OP, COD=código del componente) que ya se consulta.
+Reutilizada tal cual — no fue necesaria una consulta nueva.
+
+- **Desacoplada del cálculo de consumo teórico:** antes, `DESCRIP_MASTER1`
+  solo se llenaba cuando TAMBIÉN se podía calcular el % Excedente (mismo
+  gate: consumo real > 0, lotes_teoricos disponible). Ahora se busca en
+  `MASTER1` **siempre** que el código del componente sea distinto al de la
+  propia OP, sin importar si el % se puede calcular — es solo para
+  identificar qué es cada código. `CONSUMO_TEORICO`/`PCT_EXCEDENTE` siguen
+  exigiendo TODAS las condiciones, sin cambios. Aplicado en ambas rutas
+  (`_calcular_consumo_teorico` para una sola orden, `_anexar_consumo_teorico_lote`
+  para el export) — la del lote no cuesta consultas extra (MASTER1 ya se
+  trae completo por producto).
+- **Posición — pegada a "Código", NO al final:** en pantalla (acordeón) y
+  en el Excel, "Descripción del código" (antes rotulada "Descripción
+  (Master1)", renombrada por claridad) va INMEDIATAMENTE después de la
+  columna "Código (Detalle)" — separada del resto de la comparación
+  teórica (Consumo teórico/% Excedente, que se quedan al final). En
+  pantalla esto requirió reemplazar el orden de columnas "implícito"
+  (`Object.keys(fila)`, dependía del orden de inserción del backend) por
+  un orden EXPLÍCITO (`ORDEN_COLUMNAS_DETALLE`,
+  `ordenes_consumo_resultado.html`) — más robusto a futuro. En el Excel
+  fue solo reordenar/renombrar una columna (sigue siendo 28 columnas).
+- **Validado:** regresión confirmada sobre el caso de referencia (OP
+  466143 sigue dando 19 lotes / 6,22%). Desacople probado con 2 escenarios
+  sintéticos usando datos reales de MASTER1 (código `2C01007609`/
+  `6A040109_E`, nombre real "BOLSAS HDPE 50.8X63 CM..."): con `CANTE=0`
+  (lotes_teoricos=None) y con consumo real=0 — en ambos casos el nombre
+  aparece igual, mientras `CONSUMO_TEORICO` queda en `None`, confirmando
+  que ya no dependen uno del otro. Orden de columnas en pantalla verificado
+  con Node contra el JSON real de la OP 466143: `COD` en posición 1,
+  `DESCRIP_MASTER1` en posición 2 (inmediatamente después). Excel
+  verificado con openpyxl: columna 18 = "Descripción del código", justo
+  después de columna 17 "Código (Detalle)". `check`/`smoke_test`/46 tests
+  en verde.
+
+**Corrección (04-sep-2026) — MASTER1.DESCRIP resultó insuficiente,
+cambiado por JOIN contra MAESTRO:** Rodrigo verificó en producción que
+`MASTER1.DESCRIP` viene **vacío** para la mayoría de códigos reales (5/5
+componentes de la OP 466639 sin descripción) y encontró que la tabla
+**`MAESTRO`** (catálogo general de productos) SÍ trae el nombre
+consistentemente, filtrando por `COD` → campo `NOM`. Dato clave: `MAESTRO`
+vive en **Factory (EMP001_INV)**, la MISMA base que `OP`/`op1`/`Kardex` —
+no en `EMP001_PROD` (donde están MASTER/MASTER1). Esto permite resolver el
+nombre con un **JOIN dentro de la misma consulta** (misma conexión, sin
+round-trip adicional), en vez de una consulta aparte a otra base.
+
+- **Implementación:** `DETALLE_COLUMNAS_CON_NOMBRE`/`KARDEX_COLUMNAS_CON_NOMBRE`
+  (`ordenes/consultas.py`) — mismas columnas de siempre + `MAESTRO.NOM AS
+  NOMBRE_COMPONENTE`, con `LEFT JOIN MAESTRO ON MAESTRO.COD = <alias>.COD`
+  (alias de tabla obligatorio: `MAESTRO` también tiene una columna `COD`,
+  ambigua sin calificar). Constantes **nuevas y separadas** de
+  `DETALLE_COLUMNAS`/`KARDEX_COLUMNAS` — esas dos siguen intactas y las
+  sigue usando tal cual `_consultar_ordenes` (Cálculo de desperdicio, el
+  módulo protegido) y `_consultar_kardex_op` (compartida con
+  `_sumar_kardex_farmaceutico`, el cálculo real) — CERO cambios ahí.
+  Aplicado en las 4 consultas de detalle de "Consumo de órdenes":
+  `_detalle_crudo_orden` (op1 y Kardex, una sola orden) y
+  `_consultar_consumo_completo` (ambas, en lote — mismo troceo por OPs/
+  OP_OC ya existente, el JOIN no cambia la estrategia de lotes).
+- **`DESCRIP_MASTER1`/`MASTER1.DESCRIP` retirados por completo** — ya no
+  se consulta ese campo (columna quitada de `MASTER1_COLUMNAS`, ahora solo
+  `CODP, COD, CANT`). El nombre ahora es **completamente independiente**
+  de `_calcular_consumo_teorico`/`_anexar_consumo_teorico_lote`: llega ya
+  resuelto en la fila cruda (`NOMBRE_COMPONENTE`), ni siquiera depende de
+  que EMP001_PROD esté disponible.
+- **Validado con el caso EXACTO reportado por Rodrigo** (OP 466639, 5
+  componentes): los 5 códigos (`2C07007718`, `6A010101_E`, `6B020037_I`,
+  `6A050022_E`, `6A050105_E`) ahora traen su nombre real (ej. "PP BOLSA
+  250mL OSCARNET", "CAJA # 3 IMPRESA 372X372X305 MM."), confirmado en
+  `_detalle_crudo_orden`, en el export en lote y en el Excel real
+  (columna "Descripción del código"). Regresión: OP 466143 sigue en 19
+  lotes/6,22% — y de regalo, el componente `2B02007609` (antes con
+  descripción vacía vía MASTER1) ahora también trae nombre real ("COLA
+  800mL DILUYENTE MAREK"). Cruce automático de 25 OPs al azar entre
+  `_detalle_crudo_orden` y `_consultar_consumo_completo`: 0 discrepancias
+  en `NOMBRE_COMPONENTE`. Probado por HTTP real (AJAX + descarga de
+  Excel). `check`/`smoke_test`/46 tests en verde.
+
+### Overlay "Generando archivo Excel…" — 04-sep-2026
+
+Mismo patrón visual que el overlay de "Consultando…" de
+`ordenes_consumo.html` (`.overlay`/`.overlay-card`/`.spinner`, ya
+definidas en `styles.css` — nada de CSS nuevo), aplicado ahora al botón
+"Exportar Excel" del resultado.
+
+- **Diferencia clave que obligó a NO copiar tal cual el patrón:** el
+  overlay de "Consultando…" se oculta con el evento `pageshow` porque esa
+  consulta navega a una página nueva. La descarga del Excel es un adjunto
+  (`Content-Disposition: attachment`) -- el navegador NO navega, se queda
+  en la misma página, así que `pageshow` nunca dispara ahí y el overlay
+  se quedaría pegado. Se resolvió convirtiendo el formulario a un POST por
+  `fetch()` (en vez del submit nativo del `<form>`): el overlay se cierra
+  justo cuando el archivo YA llegó (blob listo, en `.finally()`), y la
+  descarga se dispara manualmente con un `<a download>` temporal
+  (nombre de archivo tomado del header real `Content-Disposition` de la
+  respuesta, con `consumo_ordenes.xlsx` como resguardo si no matchea).
+- **Validado:** `check` limpio; página real (HTTP, login real) confirma
+  presencia de `#overlay-excel`, el texto "Generando archivo Excel", el
+  formulario `#form-exportar-excel` y el listener JS
+  (`formExportarExcel`). Sintaxis del `<script>` extraído validada con
+  `node --check`. Regex de extracción del nombre de archivo probada
+  aparte contra el header real ya observado en pruebas anteriores
+  (`attachment; filename="consumo_ordenes_20260902_1627.xlsx"` →
+  extrae `consumo_ordenes_20260902_1627.xlsx` correctamente). No se tocó
+  el backend del export (`ordenes_consumo_exportar`) -- mismo
+  `check`/`smoke_test`/46 tests en verde.
+
+### Fix — componente repartido en varios ítems (% Excedente distorsionado) — 04-sep-2026
+
+Hallazgo de Rodrigo, con caso real: **OP 466634, producto 3C01003733**.
+El componente `2C01003733` aparece en **3 ítems del detalle** (mismo
+código, distinto `LOTE`/movimiento: `3733-36H10`=48.000,
+`3733-36H27`=48.000, `3733-36H28`=19.000 — total real 115.000). El % de
+excedente se calculaba **por ítem individual**, comparando cada cantidad
+PARCIAL contra el consumo teórico TOTAL (115.000, que no cambia porque
+depende solo de `lotes_teoricos`/MASTER1, no de cuántos ítems tenga el
+componente) — resultado: `-58,26 % / -58,26 % / -83,48 %`, un % sin
+sentido de negocio (aparenta un excedente enorme cuando en realidad, al
+sumar los 3 ítems, el consumo real 115.000 coincide EXACTO con el
+teórico 115.000 → 0 %).
+
+- **Fix:** antes de calcular "% Excedente", se suma el consumo real de
+  TODOS los ítems que comparten el mismo código de componente **dentro de
+  la misma OP** (`consumo_real_por_componente` en
+  `_calcular_consumo_teorico`; `consumo_real_por_op_componente`, con
+  clave `(OP, código)` para no mezclar órdenes distintas, en
+  `_anexar_consumo_teorico_lote`) — esa suma es la que se compara contra
+  "Consumo teórico", NO el valor de cada ítem por separado. "Consumo
+  teórico" no cambió (ya era correcto: constante por componente,
+  independiente del número de ítems). El gate "consumo real <= 0 →
+  excluir" ahora se evalúa sobre la suma del grupo, no por ítem — un ítem
+  con cantidad 0 dentro de un grupo con consumo positivo ya no queda
+  huérfano con estado distinto al resto de su mismo código.
+- **Validado con el caso EXACTO reportado:** las 3 filas de `2C01003733`
+  ahora dan **0 %** (antes -58,26/-58,26/-83,48), con "Consumo teórico"
+  igual a 115.000 en las 3 (verificado independientemente: 48.000+48.000+
+  19.000 = 115.000 = lotes_teoricos(230) × MASTER1.CANT(500)). Confirmado
+  en `_detalle_crudo_orden` (acordeón), en `_consultar_consumo_completo`
+  (Excel) y por HTTP real. Las demás filas de la MISMA orden sin código
+  repetido (`6B020037_I`, `6A050022_E`, `6A050105_E`) no cambiaron.
+  Regresión: OP 466143 (caso de referencia de siempre, sin duplicados)
+  sigue en 19 lotes/6,22 %, sin cambios. Cruce automático individual vs.
+  lote sobre 25 OPs al azar + la propia 466634: 0 discrepancias.
+  `check`/`smoke_test`/46 tests en verde.
+
+### Columnas de costo: LMP/LMO/LCF → CMP/CMO/CCF — 07-sep-2026
+
+Rodrigo pidió cambiar las columnas de costo usadas en la consulta del
+Excel de `LMP`/`LMO`/`LCF` a `CMP`/`CMO`/`CCF`, manteniendo el Total
+(suma de las 3) igual. Antes de tocar nada se verificó con
+`INFORMATION_SCHEMA` + 5 órdenes reales: `CMP`/`CMO`/`CCF` SÍ existen como
+columnas numéricas reales en `OP`, y son **exactamente iguales** a
+`LMP`/`LMO`/`LCF` en los 5 casos probados (columnas gemelas) — el cambio
+es un simple alias, no una fórmula distinta.
+
+**Detalle importante que evitó un bug:** `CMP` YA estaba siendo usado en
+`CABECERA_COLUMNAS` (columna compartida con TODO el resto de la app,
+mostrada como "Componente (OP)"). Pedir `CMP` de nuevo en
+`CABECERA_COLUMNAS_EXPORT` habría duplicado esa columna en el mismo
+`SELECT` (mismo nombre dos veces), y `_fetch_dicts` arma el dict con
+`dict(zip(columnas, fila))` -- una columna duplicada se pisa a sí misma
+silenciosamente. Se resolvió reutilizando el valor de `CMP` YA traído por
+`CABECERA_COLUMNAS` (para "Materiales") en vez de pedirlo dos veces;
+`CABECERA_COLUMNAS_EXPORT` ahora solo agrega `CMO, CCF` (las 2 que
+faltaban). "Componente (OP)" y "Materiales (CMP)" muestran a propósito el
+mismo valor -- son la misma columna de Factory, no un error.
+
+- **Cambios:** `CABECERA_COLUMNAS_EXPORT` (`ordenes/consultas.py`) ahora
+  es `CABECERA_COLUMNAS + ", CMO, CCF"` (antes `+ ", LMP, LMO, LCF"`);
+  `_consultar_consumo_completo` calcula `TOTAL_COSTO = CMP+CMO+CCF`;
+  encabezados del Excel renombrados a "Materiales (CMP)"/"Mano de obra
+  (CMO)"/"CF (CCF)" (`ordenes/exportacion.py`). `LMP`/`LMO`/`LCF` ya NO
+  se consultan (columnas redundantes retiradas, no se piden 6 campos de
+  costo para usar solo 3).
+- **Validado:** mismas 4 órdenes de siempre (466142/466143/466639/466634)
+  con `Total` idéntico al de antes del cambio (ej. 466143 → 6.569.968,
+  mismo valor con `CMP+CMO+CCF` que antes con `LMP+LMO+LCF`). Confirmado
+  que `LMP`/`LMO`/`LCF` ya no aparecen en la cabecera. Excel verificado
+  con openpyxl y por descarga HTTP real (columnas 11-13 renombradas
+  correctamente). `check`/`smoke_test`/46 tests en verde.
+
+### Excel de "Consumo de órdenes": quitar columnas "Componente" duplicadas — 07-sep-2026
+
+Rodrigo notó que el Excel traía dos columnas llamadas "Componente"
+("Componente (OP)" en la cabecera y "Componente (Detalle)" en el
+detalle op1) que mostraban el mismo campo `CMP` ya visible como
+"Materiales (CMP)" -- sin aportar información nueva. Pidió quitarlas.
+
+- **Alcance:** solo el Excel (`_generar_excel_consumo`,
+  `ordenes/exportacion.py`). No se tocó la pantalla ni la consulta
+  (`ordenes/consultas.py`) -- `CMP` sigue siendo necesario ahí para el
+  cálculo de "Materiales (CMP)" y para el detalle en pantalla.
+- **Cambios:** se quitaron del Excel las columnas "Componente (OP)"
+  (cabecera, valor `cab.get("CMP")`) y "Componente (Detalle)" (detalle
+  op1, valor `det.get("CMP")`, ya era `None` en Kardex). El reporte pasó
+  de 28 a 26 columnas; se recalcularon los índices de formato de fecha
+  (`COL_FECHA_I`/`COL_FECHA_T`: 8/9 → 7/8) y de "% Excedente"
+  (`COL_PCT_EXCEDENTE`: 28 → 26), y el arreglo de anchos de columna.
+- **Validado:** generado el Excel con datos reales (4.245 filas, rango
+  25-31 ago 2026) y leído con openpyxl -- 26 encabezados, ninguno dice
+  "Componente", "Materiales (CMP)" se conserva, y las columnas de fecha
+  y "% Excedente" siguen formateadas en su posición correcta (7, 8 y 26
+  respectivamente). `check`/`smoke_test`/46 tests en verde.
+
 ---
 
 ## Roadmap heredado de CLAUDE.md (no relacionado con la migración en sí, pero vigente)

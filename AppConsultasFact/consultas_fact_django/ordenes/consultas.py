@@ -39,14 +39,35 @@ from calculo_desperdicio import (
 from factory_db.conexion import get_emp001_prod_connection, get_factory_connection
 
 CABECERA_COLUMNAS = "OP, COD, CANTP, CANTE, CANTM, NOM, CMP, FECHA_I, FECHA_T, NOTA"
-# Cabecera + costos (LMP=Materiales, LMO=Mano de obra, LCF=CF) -- solo para
+# Cabecera + costos (CMP=Materiales, CMO=Mano de obra, CCF=CF) -- solo para
 # el export a Excel de "Consumo de ordenes" (ver PENDIENTES.md). Columnas
 # confirmadas reales/numericas en OP (INFORMATION_SCHEMA) antes de usarlas.
-CABECERA_COLUMNAS_EXPORT = CABECERA_COLUMNAS + ", LMP, LMO, LCF"
+# CMP ya viene incluido en CABECERA_COLUMNAS (arriba, columna "Componente");
+# se reutiliza el mismo valor para "Materiales" -- confirmado con 5 ordenes
+# reales que CMP/CMO/CCF son EXACTAMENTE iguales a LMP/LMO/LCF (columnas
+# gemelas en OP), asi que no hace falta pedir LMP/LMO/LCF por separado.
+CABECERA_COLUMNAS_EXPORT = CABECERA_COLUMNAS + ", CMO, CCF"
 DETALLE_COLUMNAS = "OP, COD, CANT, CMP, DOC, LOTE, CANT1, VENCE"
 KARDEX_COLUMNAS = "OP_OC, COD, CANT, VMP, DOC, LOTE, DES"
+# Mismas columnas de arriba + el nombre del componente, vía JOIN con
+# MAESTRO (tabla de catálogo de productos, MISMA base que op1/Kardex --
+# Factory/EMP001_INV, ver PENDIENTES.md) -- SOLO para "Consumo de órdenes"
+# (`_detalle_crudo_orden`/`_consultar_consumo_completo`). Constantes
+# NUEVAS y separadas de `DETALLE_COLUMNAS`/`KARDEX_COLUMNAS` a propósito:
+# esas dos siguen usándose TAL CUAL en `_consultar_ordenes` (Cálculo de
+# desperdicio) -- no se tocan, para no arriesgar ese módulo. Alias de
+# tabla obligatorios porque MAESTRO también tiene una columna `COD`
+# (ambigüedad en el JOIN si no se califican).
+DETALLE_COLUMNAS_CON_NOMBRE = (
+    "o.OP, o.COD, o.CANT, o.CMP, o.DOC, o.LOTE, o.CANT1, o.VENCE, "
+    "MAESTRO.NOM AS NOMBRE_COMPONENTE"
+)
+KARDEX_COLUMNAS_CON_NOMBRE = (
+    "k.OP_OC, k.COD, k.CANT, k.VMP, k.DOC, k.LOTE, k.DES, "
+    "MAESTRO.NOM AS NOMBRE_COMPONENTE"
+)
 MASTER_COLUMNAS = "COD, MODELO, NOM, LMIN"
-MASTER1_COLUMNAS = "CODP, COD, CANT, DESCRIP"
+MASTER1_COLUMNAS = "CODP, COD, CANT"
 
 # Prefijos de producto aceptados en el filtro de texto libre (modo producto).
 PREFIJOS_PRODUCTO_VALIDOS = ("2A02", "2A03", "2A04", "2A05", "2A06", "2A10", "2B", "2C")
@@ -445,7 +466,7 @@ def _consultar_cabeceras_rango(form):
 
 def _consultar_consumo_completo(form):
     """
-    Cabeceras (con LMP/Materiales, LMO/Mano de obra, LCF/CF) + TODO el
+    Cabeceras (con CMP/Materiales, CMO/Mano de obra, CCF/CF) + TODO el
     detalle real (op1 o Kardex, sin condiciones -- mismo criterio de fuente
     que `_detalle_crudo_orden`) de CUALQUIER orden en un rango de fechas --
     para el boton "Excel" del modulo "Consumo de ordenes" (ver
@@ -461,16 +482,24 @@ def _consultar_consumo_completo(form):
     con miles de ordenes (recordar: este modulo no filtra por producto)
     haria una consulta a Factory por cada orden.
 
+    El detalle (op1/Kardex) ya viene con "NOMBRE_COMPONENTE" -- JOIN contra
+    MAESTRO (catálogo de productos, MISMA base Factory/EMP001_INV, ver
+    `DETALLE_COLUMNAS_CON_NOMBRE`/`KARDEX_COLUMNAS_CON_NOMBRE`) por el
+    código del ítem. Se decidió por JOIN y no por MASTER1.DESCRIP
+    (EMP001_PROD, comparación teórica) porque ese campo viene vacío para la
+    mayoría de códigos reales -- confirmado con evidencia real (ver
+    PENDIENTES.md); MAESTRO sí tiene el nombre consistentemente.
+
     Devuelve (filas_export, filtro). `filas_export` es una lista PLANA: una
     fila por (orden, item de detalle) -- el dict de cabecera (ya con
-    "TOTAL_COSTO" = LMP+LMO+LCF agregado y, tras `_anexar_consumo_teorico_lote`,
+    "TOTAL_COSTO" = CMP+CMO+CCF agregado y, tras `_anexar_consumo_teorico_lote`,
     "LOTES_TEORICOS") y "fuente" ("op1"/"kardex") se repiten en cada item de
-    esa orden; cada item gana ademas "CONSUMO_TEORICO"/"PCT_EXCEDENTE"/
-    "DESCRIP_MASTER1" (comparacion contra MASTER/MASTER1, EMP001_PROD, en
-    UN solo lote de consultas -- ver `_anexar_consumo_teorico_lote`). Las
-    ordenes SIN NINGUN item de detalle real se OMITEN por completo
-    (decision de negocio confirmada: el Excel solo lista lo que tiene
-    informacion real que mostrar).
+    esa orden; cada item gana ademas "CONSUMO_TEORICO"/"PCT_EXCEDENTE"
+    (comparacion contra MASTER/MASTER1, EMP001_PROD, en UN solo lote de
+    consultas -- ver `_anexar_consumo_teorico_lote`). Las ordenes SIN
+    NINGUN item de detalle real se OMITEN por completo (decision de
+    negocio confirmada: el Excel solo lista lo que tiene informacion real
+    que mostrar).
     """
     condicion, params, filtro = _construir_filtro_fechas(form)
     sql_cabecera = f"SELECT {CABECERA_COLUMNAS_EXPORT} FROM OP WHERE {condicion} ORDER BY FECHA_I DESC, OP DESC"
@@ -492,7 +521,10 @@ def _consultar_consumo_completo(form):
 
         filas_op1 = _fetch_por_ops_en_lotes(
             cursor, ops_op1,
-            lambda marcadores: f"SELECT {DETALLE_COLUMNAS} FROM op1 WHERE OP IN ({marcadores})",
+            lambda marcadores: (
+                f"SELECT {DETALLE_COLUMNAS_CON_NOMBRE} FROM op1 o "
+                f"LEFT JOIN MAESTRO ON MAESTRO.COD = o.COD WHERE o.OP IN ({marcadores})"
+            ),
         )
         for f in filas_op1:
             detalle_por_op.setdefault(f["OP"], []).append(f)
@@ -509,7 +541,10 @@ def _consultar_consumo_completo(form):
                 raise ValueError(f"Tabla Kardex no válida: {tabla!r}")
             filas_tabla = _fetch_por_ops_en_lotes(
                 cursor, ops_tabla,
-                lambda marcadores, _tabla=tabla: f"SELECT {KARDEX_COLUMNAS} FROM {_tabla} WHERE OP_OC IN ({marcadores})",
+                lambda marcadores, _tabla=tabla: (
+                    f"SELECT {KARDEX_COLUMNAS_CON_NOMBRE} FROM {_tabla} k "
+                    f"LEFT JOIN MAESTRO ON MAESTRO.COD = k.COD WHERE k.OP_OC IN ({marcadores})"
+                ),
             )
             for f in filas_tabla:
                 detalle_por_op.setdefault(f["OP_OC"], []).append(f)
@@ -525,11 +560,11 @@ def _consultar_consumo_completo(form):
         items = detalle_por_op.get(op) or []
         if not items:
             continue
-        lmp = cab.get("LMP") or 0
-        lmo = cab.get("LMO") or 0
-        lcf = cab.get("LCF") or 0
+        cmp_ = cab.get("CMP") or 0
+        cmo = cab.get("CMO") or 0
+        ccf = cab.get("CCF") or 0
         cab_export = dict(cab)
-        cab_export["TOTAL_COSTO"] = lmp + lmo + lcf
+        cab_export["TOTAL_COSTO"] = cmp_ + cmo + ccf
         fuente = "kardex" if op in ops_kardex else "op1"
         for item in items:
             filas_export.append({"cabecera": cab_export, "fuente": fuente, "detalle": item})
@@ -643,18 +678,30 @@ def _anexar_consumo_teorico_lote(filas_export):
     """
     Version en LOTE de `_calcular_consumo_teorico` -- agrega "Lotes
     teóricos" (cabecera, una vez por OP) y "Consumo teórico"/"%
-    Excedente"/"Descripción (Master1)" (por cada fila) a TODO
-    `filas_export` de una sola vez, para el botón "Excel" de "Consumo de
-    órdenes" (que puede cubrir miles de órdenes/ítems -- a diferencia del
-    detalle de una sola orden que pide el acordeón por AJAX). Un solo lote
-    de consultas a MASTER (códigos de producto únicos del export) y otro a
-    MASTER1 (BOM completo de esos mismos productos) -- NUNCA una consulta
-    por orden ni por componente (ver PENDIENTES.md).
+    Excedente" (por cada fila) a TODO `filas_export` de una sola vez, para
+    el botón "Excel" de "Consumo de órdenes" (que puede cubrir miles de
+    órdenes/ítems -- a diferencia del detalle de una sola orden que pide
+    el acordeón por AJAX). Un solo lote de consultas a MASTER (códigos de
+    producto únicos del export) y otro a MASTER1 (BOM completo de esos
+    mismos productos) -- NUNCA una consulta por orden ni por componente
+    (ver PENDIENTES.md).
+
+    El NOMBRE del componente ("NOMBRE_COMPONENTE") NO sale de aquí -- ya
+    viene en cada "detalle" desde `_consultar_consumo_completo` (JOIN
+    contra MAESTRO al traer op1/Kardex), completamente independiente de
+    esta función y sus exclusiones.
 
     Misma fórmula exacta que `_calcular_consumo_teorico`
-    (`_consumo_teorico_y_pct`) y mismas exclusiones: fila cuyo código es
-    igual al código de producto de la propia OP, consumo real <= 0, o
-    componente sin fila en MASTER1 -- quedan con los 3 campos en None.
+    (`_consumo_teorico_y_pct`). "CONSUMO_TEORICO"/"PCT_EXCEDENTE" exigen
+    todas las condiciones (código distinto al de la propia OP, consumo
+    real > 0, lotes_teoricos disponible, fila en MASTER1 con CANT).
+
+    Un mismo componente puede repartirse en VARIOS ítems de una misma OP
+    (mismo código, distinto LOTE/movimiento -- ej. OP 466634:
+    "2C01003733" en 3 ítems). El consumo real usado para "% Excedente" es
+    la SUMA de esos ítems DENTRO DE LA MISMA OP (nunca entre órdenes
+    distintas), no el valor de cada ítem por separado -- mismo criterio
+    que `_calcular_consumo_teorico`, ver esa función para el detalle.
 
     Modifica `filas_export` IN-PLACE. Si EMP001_PROD no responde, degrada
     sola (todo en None) sin romper el resto del Excel -- mismo criterio de
@@ -682,6 +729,21 @@ def _anexar_consumo_teorico_lote(filas_export):
         if conn is not None:
             conn.close()
 
+    consumo_real_por_op_componente = {}
+    for registro in filas_export:
+        cab = registro["cabecera"]
+        op = cab["OP"]
+        cod_op = str(cab.get("COD") or "").strip()
+        det = registro["detalle"]
+        cod_componente = str(det.get("COD") or "").strip()
+        if not cod_componente or cod_componente == cod_op:
+            continue
+        clave = (op, cod_componente)
+        consumo_real_por_op_componente[clave] = (
+            consumo_real_por_op_componente.get(clave, 0.0)
+            + _consumo_real_fila(det, registro["fuente"])
+        )
+
     lotes_teoricos_por_op = {}
     for registro in filas_export:
         cab = registro["cabecera"]
@@ -699,24 +761,24 @@ def _anexar_consumo_teorico_lote(filas_export):
 
         registro["CONSUMO_TEORICO"] = None
         registro["PCT_EXCEDENTE"] = None
-        registro["DESCRIP_MASTER1"] = None
 
         lotes_teoricos = lotes_teoricos_por_op[op]
         det = registro["detalle"]
         cod_componente = str(det.get("COD") or "").strip()
-        if not cod_componente or cod_componente == cod_op or lotes_teoricos is None:
-            continue
-        consumo_real = _consumo_real_fila(det, registro["fuente"])
-        if consumo_real <= 0:
+        if not cod_componente or cod_componente == cod_op:
             continue
 
         m1 = master1_por_par.get((cod_op, cod_componente))
+        if lotes_teoricos is None:
+            continue
+        consumo_real_total = consumo_real_por_op_componente.get((op, cod_componente), 0.0)
+        if consumo_real_total <= 0:
+            continue
         if m1 is None or m1.get("CANT") is None:
             continue
 
-        registro["DESCRIP_MASTER1"] = m1.get("DESCRIP")
         registro["CONSUMO_TEORICO"], registro["PCT_EXCEDENTE"] = _consumo_teorico_y_pct(
-            lotes_teoricos, m1["CANT"], consumo_real)
+            lotes_teoricos, m1["CANT"], consumo_real_total)
 
 
 def _calcular_consumo_teorico(cursor_emp001, cabecera, fuente, filas):
@@ -734,16 +796,37 @@ def _calcular_consumo_teorico(cursor_emp001, cabecera, fuente, filas):
     del teorico) y se deja tal cual, sin forzar a 0.
 
     Modifica `filas` in-place, agregando a CADA fila (incluida la excluida)
-    las claves CONSUMO_TEORICO/PCT_EXCEDENTE/DESCRIP_MASTER1 (None cuando no
-    aplica), para que TODAS las filas expongan las mismas claves y la tabla
-    de detalle en el cliente (que arma las columnas a partir de la PRIMERA
-    fila) no pierda la columna en las demas.
+    las claves CONSUMO_TEORICO/PCT_EXCEDENTE (None cuando no aplica), para
+    que TODAS las filas expongan las mismas claves y la tabla de detalle en
+    el cliente (que arma las columnas a partir de la PRIMERA fila) no
+    pierda la columna en las demas.
 
-    Se EXCLUYE del calculo la fila cuyo COD es igual al codigo de producto
-    de la propia OP (esa fila no es un componente consumido -- ver
+    El NOMBRE del componente ya NO sale de aquí -- viene directo en `filas`
+    como "NOMBRE_COMPONENTE" (JOIN contra MAESTRO al consultar el detalle,
+    ver `DETALLE_COLUMNAS_CON_NOMBRE`/`KARDEX_COLUMNAS_CON_NOMBRE`), así que
+    no depende para nada de esta función ni de sus exclusiones -- se
+    descartó MASTER1.DESCRIP como fuente del nombre porque viene vacío
+    para la mayoría de códigos reales (confirmado con evidencia real, ver
+    PENDIENTES.md).
+
+    "CONSUMO_TEORICO"/"PCT_EXCEDENTE" SI exigen todas las condiciones: se
+    EXCLUYE del calculo la fila cuyo COD es igual al codigo de producto de
+    la propia OP (esa fila no es un componente consumido -- ver
     PENDIENTES.md, confirmado con el ejemplo real) y las filas con consumo
     real <= 0. Un componente sin fila en MASTER1 queda excluido
     individualmente (sin dato teorico), sin bloquear los demas.
+
+    IMPORTANTE -- un mismo componente puede aparecer en VARIAS filas del
+    detalle real (un mismo código repartido en varios lotes/movimientos,
+    ej. OP 466634: "2C01003733" en 3 filas con distinto LOTE). El consumo
+    real usado para "% Excedente" es la SUMA de esas filas, NO el valor de
+    cada fila por separado -- comparar una fracción del consumo contra el
+    consumo TOTAL teórico da un % completamente distorsionado (confirmado
+    con esa misma OP: -58,26 %/-58,26 %/-83,48 % por fila vs 0 % real al
+    sumar las 3, ver PENDIENTES.md). "Consumo teórico" no se ve afectado
+    (ya era el mismo, constante, para las 3 filas de un mismo código,
+    porque depende solo de lotes_teoricos y MASTER1 -- nunca de cuántas
+    filas tenga el componente).
 
     Devuelve (lotes_teoricos, motivo) -- motivo solo se llena cuando
     lotes_teoricos es None (explica por que no se pudo calcular).
@@ -766,27 +849,35 @@ def _calcular_consumo_teorico(cursor_emp001, cabecera, fuente, filas):
         else:
             lotes_teoricos = round(float(cante) / float(master["LMIN"]), 4)
 
+    consumo_real_por_componente = {}
+    for fila in filas:
+        cod_componente = str(fila.get("COD") or "").strip()
+        if not cod_componente or cod_componente == cod_op:
+            continue
+        consumo_real_por_componente[cod_componente] = (
+            consumo_real_por_componente.get(cod_componente, 0.0)
+            + _consumo_real_fila(fila, fuente)
+        )
+
     for fila in filas:
         fila["CONSUMO_TEORICO"] = None
         fila["PCT_EXCEDENTE"] = None
-        fila["DESCRIP_MASTER1"] = None
 
         cod_componente = str(fila.get("COD") or "").strip()
         if not cod_componente or cod_componente == cod_op:
             continue
-        if lotes_teoricos is None:
-            continue
-        if _consumo_real_fila(fila, fuente) <= 0:
-            continue
 
         m1 = _consultar_master1(cursor_emp001, cod_op, cod_componente)
+        if lotes_teoricos is None:
+            continue
+        consumo_real_total = consumo_real_por_componente.get(cod_componente, 0.0)
+        if consumo_real_total <= 0:
+            continue
         if m1 is None or m1.get("CANT") is None:
             continue
 
-        fila["DESCRIP_MASTER1"] = m1.get("DESCRIP")
-        consumo_real = _consumo_real_fila(fila, fuente)
         fila["CONSUMO_TEORICO"], fila["PCT_EXCEDENTE"] = _consumo_teorico_y_pct(
-            lotes_teoricos, m1["CANT"], consumo_real)
+            lotes_teoricos, m1["CANT"], consumo_real_total)
 
     return lotes_teoricos, motivo
 
@@ -828,14 +919,26 @@ def _detalle_crudo_orden(op):
 
         if _regla_desperdicio(cod) is _regla_farmaceutica:
             tabla = _tabla_kardex_por_fecha(fecha_t)
-            filas = _consultar_kardex_op(cursor, op, tabla) if tabla else []
+            if tabla:
+                if tabla not in KARDEX_TABLAS_VALIDAS:
+                    raise ValueError(f"Tabla Kardex no válida: {tabla!r}")
+                filas = _fetch_dicts(
+                    cursor,
+                    f"SELECT {KARDEX_COLUMNAS_CON_NOMBRE} FROM {tabla} k "
+                    f"LEFT JOIN MAESTRO ON MAESTRO.COD = k.COD WHERE k.OP_OC = ?",
+                    [op])
+            else:
+                filas = []
             resultado = {
                 "op": op, "cabecera": cabecera, "fuente": "kardex",
                 "tabla_kardex": tabla, "filas": filas,
             }
         else:
             filas = _fetch_dicts(
-                cursor, f"SELECT {DETALLE_COLUMNAS} FROM op1 WHERE OP = ?", [op])
+                cursor,
+                f"SELECT {DETALLE_COLUMNAS_CON_NOMBRE} FROM op1 o "
+                f"LEFT JOIN MAESTRO ON MAESTRO.COD = o.COD WHERE o.OP = ?",
+                [op])
             resultado = {
                 "op": op, "cabecera": cabecera, "fuente": "op1",
                 "tabla_kardex": None, "filas": filas,

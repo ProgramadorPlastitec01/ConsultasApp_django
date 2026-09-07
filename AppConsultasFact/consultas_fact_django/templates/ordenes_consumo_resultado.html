@@ -6,12 +6,20 @@
 {% block topbar_acts %}
     {{ ui.btn('Nueva consulta', href=url_for('ordenes_consumo'), variante='ghost', ico='filtro') }}
     {% if not error and ordenes|length > 0 %}
-    <form method="POST" action="{{ url_for('ordenes_consumo_exportar') }}" style="display:inline-flex;">
+    <form id="form-exportar-excel" method="POST" action="{{ url_for('ordenes_consumo_exportar') }}" style="display:inline-flex;">
         {{ csrf_input }}
         <input type="hidden" name="fecha_desde" value="{{ filtro.fecha_desde }}">
         <input type="hidden" name="fecha_hasta" value="{{ filtro.fecha_hasta }}">
         <button type="submit" class="btn btn-excel">{{ ui.icon('descargar') }}Exportar Excel</button>
     </form>
+
+    <div class="overlay" id="overlay-excel" hidden>
+        <div class="overlay-card">
+            <div class="spinner"></div>
+            <div class="titulo">Generando archivo Excel…</div>
+            <div class="sub">Estamos armando el detalle de todas las órdenes del rango. Esto puede tardar unos segundos.</div>
+        </div>
+    </div>
     {% endif %}
 {% endblock %}
 
@@ -84,8 +92,9 @@
         FECHA_T: 'Fecha Término', NOTA: 'Nota', CANT: 'Cantidad', DOC: 'Documento',
         LOTE: 'Lote', CANT1: 'Cantidad 1', VENCE: 'Vencimiento', OP_OC: 'Orden',
         VMP: 'VMP', DES: 'DES',
-        // Consumo teórico vs real (MASTER/MASTER1, EMP001_PROD) -- ver PENDIENTES.md.
-        DESCRIP_MASTER1: 'Descripción (Master1)', CONSUMO_TEORICO: 'Consumo teórico',
+        // Nombre del componente (JOIN contra MAESTRO, misma base Factory) +
+        // consumo teórico vs real (MASTER/MASTER1, EMP001_PROD) -- ver PENDIENTES.md.
+        NOMBRE_COMPONENTE: 'Descripción del código', CONSUMO_TEORICO: 'Consumo teórico',
         PCT_EXCEDENTE: '% Excedente',
     };
     const CABECERA_ORDEN = ['OP', 'COD', 'CANTP', 'CANTE', 'CANTM', 'NOM', 'CMP', 'FECHA_I', 'FECHA_T', 'NOTA'];
@@ -185,6 +194,54 @@
 
     renderPagina();
 
+    // --- Exportar Excel: overlay "Generando archivo Excel…" mientras se
+    // arma el archivo. Como la descarga es un adjunto (Content-Disposition:
+    // attachment), el navegador NO navega a otra página -- no existe un
+    // 'pageshow' que avise que terminó (a diferencia del overlay de
+    // ordenes_consumo.html, que sí depende de la navegación al listado).
+    // Por eso el POST se hace por fetch(): el overlay se cierra justo
+    // cuando el archivo ya llegó (blob listo), y se dispara la descarga
+    // manualmente con un <a download> temporal.
+    const formExportarExcel = document.getElementById('form-exportar-excel');
+    const overlayExcel = document.getElementById('overlay-excel');
+    if (formExportarExcel && overlayExcel) {
+        formExportarExcel.addEventListener('submit', function (ev) {
+            ev.preventDefault();
+            const btn = formExportarExcel.querySelector('button[type="submit"]');
+            overlayExcel.hidden = false;
+            if (btn) btn.disabled = true;
+
+            fetch(formExportarExcel.action, {
+                method: 'POST',
+                body: new FormData(formExportarExcel),
+            })
+                .then(function (resp) {
+                    if (!resp.ok) throw new Error('Error al generar el Excel (' + resp.status + ')');
+                    const disposicion = resp.headers.get('Content-Disposition') || '';
+                    const match = disposicion.match(/filename="?([^"]+)"?/);
+                    const nombre = match ? match[1] : 'consumo_ordenes.xlsx';
+                    return resp.blob().then(function (blob) { return { blob: blob, nombre: nombre }; });
+                })
+                .then(function (r) {
+                    const url = URL.createObjectURL(r.blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = r.nombre;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    URL.revokeObjectURL(url);
+                })
+                .catch(function () {
+                    alert('No se pudo generar el Excel. Intenta de nuevo.');
+                })
+                .finally(function () {
+                    overlayExcel.hidden = true;
+                    if (btn) btn.disabled = false;
+                });
+        });
+    }
+
     // --- Acordeón + carga bajo demanda del detalle crudo (op1/Kardex) ---
     // Delegado en document: funciona igual sobre filas creadas dinámicamente
     // por renderPagina() (no hace falta re-cablear al cambiar de página).
@@ -204,10 +261,25 @@
     // teorico (op1 es la unica fuente donde CMP/VENCE existen realmente).
     const COLUMNAS_OCULTAS = { kardex: ['DOC', 'CMP', 'VENCE'], op1: ['DOC', 'CMP', 'VENCE'] };
 
+    // Orden EXPLICITO de columnas del detalle -- no se deriva de
+    // Object.keys() para poder garantizar que "Descripción del código"
+    // quede pegada a "Código" (pedido de negocio: el código solo no se
+    // entendía, ver PENDIENTES.md), sin depender del orden en que el
+    // backend arma cada dict. OP_OC/OP son mutuamente excluyentes segun la
+    // fuente (kardex/op1); las demas se filtran por si no vienen en esta
+    // fila (`disponibles`) o estan ocultas (`COLUMNAS_OCULTAS`).
+    const ORDEN_COLUMNAS_DETALLE = [
+        'OP_OC', 'OP', 'COD', 'NOMBRE_COMPONENTE', 'CANT', 'CMP', 'DOC', 'LOTE',
+        'CANT1', 'VENCE', 'VMP', 'DES', 'CONSUMO_TEORICO', 'PCT_EXCEDENTE',
+    ];
+
     function tablaDetalleHtml(filas, fuente) {
         if (!filas.length) return '<p class="muted">Sin filas de detalle para esta orden.</p>';
+        const disponibles = new Set(Object.keys(filas[0]));
         const ocultas = COLUMNAS_OCULTAS[fuente] || [];
-        const columnas = Object.keys(filas[0]).filter(function (c) { return ocultas.indexOf(c) === -1; });
+        const columnas = ORDEN_COLUMNAS_DETALLE.filter(function (c) {
+            return disponibles.has(c) && ocultas.indexOf(c) === -1;
+        });
         const encabezados = columnas.map(function (c) { return '<th>' + escapeHtml(ETIQUETAS_DETALLE[c] || c) + '</th>'; }).join('');
         const filasHtml = filas.map(function (f) {
             return '<tr>' + columnas.map(function (c) { return '<td class="mono">' + celdaDetalle(c, f[c]) + '</td>'; }).join('') + '</tr>';
