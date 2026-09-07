@@ -1519,6 +1519,71 @@ presentación -- no se tocó `cuentas/views.py` (hashing, roles, sesión).
   ve distinto en la práctica, revisar primero si el navegador de Rodrigo
   cachea el `styles.css`/CSS del CDN viejo (recargar sin caché).
 
+### Autoalojar Tabler Icons + Inter en el login (quitar dependencia de CDN) — 07-sep-2026
+
+Rodrigo pidió bajar la dependencia de CDN externo del login (Tabler Icons
++ Inter) a `static/vendor/`, referenciarlos vía `{% static %}`/`url_for`,
+y confirmar si Tabler Icons se usa en algún otro lado. Pidió puntualmente
+la versión "2.44.0" de Tabler Icons -- **esa versión nunca existió** (es
+la que traía el mockup original y dio 404, ver el fix de la sesión
+anterior); lo que el login sirve realmente desde ese fix es **3.46.0**,
+así que se autoalojó esa versión real, no la 2.44.0 inexistente.
+
+- **Confirmado por grep en todo `consultas_fact_django/`:** Tabler Icons
+  (`cdnjs.cloudflare.com`/clases `ti`/`ti-*`) solo se usa en `login.html`
+  -- ninguna otra plantilla depende de él. `fonts.googleapis.com`/
+  `fonts.gstatic.com` sí se usa en 2 lugares más (`base.html` y
+  `base_auth.html`) -- **fuera de alcance de este pedido** (el pedido fue
+  puntualmente sobre el login), se dejaron sin tocar; ambas plantillas
+  siguen cargando Inter desde Google Fonts CDN como antes.
+- **Tabler Icons (`static/vendor/tabler-icons/`):** se descargó
+  `tabler-icons.min.css` (211 KB, tal cual, incluye los ~5900 íconos del
+  paquete -- no se recorta a mano, eso requeriría un paso de build que
+  viola "sin build de frontend") + `fonts/tabler-icons.woff2` (452 KB,
+  el único formato de fuente que se autoalojó). Se editó el bloque
+  `@font-face` del CSS para apuntar solo a ese `.woff2` local, quitando
+  las referencias a `.woff`/`.ttf` que no se descargaron (esos formatos
+  son para navegadores muy antiguos, no relevantes acá; sin esto habrían
+  quedado como referencias muertas, aunque inofensivas porque ningún
+  navegador moderno llega a pedirlas). Mismos nombres de clase
+  (`ti`/`ti-eye`/`ti-eye-off`/etc.) -- no hizo falta tocar `login.html`
+  para los íconos.
+- **Inter (`static/vendor/inter/`):** se autoalojó SOLO el subset "latin"
+  (pesos 400/500) de `fonts.googleapis.com/css2?family=Inter:wght@400;500`
+  -- ese subset cubre U+0000-00FF (con algunos extras), que incluye TODOS
+  los caracteres de español (á é í ó ú ñ Ñ ¿ ¡, Latin-1 Supplement) --
+  verificado explícitamente, no asumido. Hallazgo al extraer las URLs:
+  Google sirve el MISMO archivo `.woff2` (una fuente variable) para los
+  pesos 400 y 500 del subset latin -- confirmado programáticamente (no a
+  simple vista, las URLs son casi idénticas), así que solo hizo falta
+  descargar 1 archivo (`inter-latin.woff2`, 48 KB) y escribir un
+  `inter.css` de mano con 2 bloques `@font-face` (400/500) que apuntan al
+  mismo archivo, igual que hace Google -- no es una fuente completa
+  (sin cyrillic/greek/vietnamese, que esta UI nunca renderiza).
+- **`login.html`:** los 3 `<link>` de cabecera (Tabler CDN + 2 de Google
+  Fonts) se reemplazaron por 3 `<link>` a `{{ url_for('static',
+  filename='vendor/...') }}` + el `styles.css` de siempre. Confirmado por
+  grep que no queda ningún `cdnjs.cloudflare.com`/`fonts.googleapis.com`/
+  `fonts.gstatic.com` en la plantilla.
+- **`collectstatic` no aplica a este proyecto:** documentado en
+  `deploy/_futuro_despliegue/RUNBOOK_FASE6.md` ("no hace falta
+  collectstatic") -- `STATIC_ROOT` nunca se configuró a propósito, tanto
+  el dev server como Nginx en producción sirven directo desde
+  `STATICFILES_DIRS` (`static/` en la raíz), sin copia intermedia. Se
+  validó el resultado equivalente (los 4 archivos nuevos sirven bien) con
+  el dev server, que es como esta app ya funciona hoy.
+- **Validado por HTTP real:** GET `/login` devuelve los 3 `<link>` nuevos,
+  los 4 archivos (`tabler-icons.min.css`, `fonts/tabler-icons.woff2`,
+  `inter.css`, `inter-latin.woff2`) responden 200 desde
+  `/static/vendor/...`. `check`/`smoke_test`/46 tests en verde.
+- **No verificado con "Network" real de Chrome sin conexión** (sin
+  herramienta de navegador en esta sesión): se confirmó por HTTP directo
+  que la plantilla ya no referencia ningún host externo y que los 4
+  archivos autoalojados responden 200 -- equivalente a "cero peticiones
+  externas", pero no hay una captura real del panel Network. Si Rodrigo
+  prueba offline y algo no carga, revisar primero caché del navegador con
+  los `<link>` viejos del CDN.
+
 ---
 
 ## Roadmap heredado de CLAUDE.md (no relacionado con la migración en sí, pero vigente)
