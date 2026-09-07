@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Mockup — Login Consultas FACTORY</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/tabler-icons/2.44.0/iconfont/tabler-icons.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: #F5F5F7; font-family: 'Inter', sans-serif;
+  }
+  .login-card {
+    background: #FFFFFF; border-radius: 14px; overflow: hidden;
+    display: grid; grid-template-columns: 1fr 1.1fr;
+    width: 900px; min-height: 480px; box-shadow: 0 1px 3px rgba(20,21,25,0.08);
+  }
+  .brand-panel {
+    background: #4F46E5; padding: 40px 36px; display: flex; flex-direction: column;
+    position: relative; overflow: hidden;
+  }
+  .brand-header { display: flex; align-items: center; gap: 10px; z-index: 2; }
+  .brand-mark {
+    width: 34px; height: 34px; border-radius: 8px; background: #FFFFFF;
+    display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+  .brand-mark i { font-size: 19px; color: #4F46E5; }
+  .brand-name { color: #FFFFFF; font-size: 17px; font-weight: 500; }
+  .brand-name .light { font-weight: 500; opacity: 0.85; }
+  .brand-tagline { color: #EEF0FE; font-size: 13px; line-height: 1.6; max-width: 230px; margin: 16px 0 0; }
+  .illustration { flex: 1; position: relative; margin-top: 10px; }
+  .circle { position: absolute; border-radius: 50%; }
+  .icon-chip {
+    position: absolute; background: #FFFFFF; border-radius: 14px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .icon-chip i { color: #4F46E5; }
+  .stat-badge {
+    position: absolute; bottom: 12px; left: 8px; background: #FFFFFF; border-radius: 10px;
+    padding: 10px 14px; display: flex; align-items: center; gap: 10px; min-width: 160px;
+  }
+  .stat-icon { width: 30px; height: 30px; border-radius: 8px; background: #EEF0FE; display: flex; align-items: center; justify-content: center; }
+  .stat-icon i { font-size: 16px; color: #0E9F6E; }
+  .stat-label { margin: 0; font-size: 11px; color: #9296A1; }
+  .stat-value { margin: 0; font-size: 15px; font-weight: 500; color: #141519; }
+
+  .form-panel { padding: 48px 52px; display: flex; flex-direction: column; justify-content: center; }
+  .form-title { margin: 0 0 6px; font-size: 21px; font-weight: 500; color: #141519; }
+  .form-subtitle { margin: 0 0 28px; font-size: 13px; color: #5C6270; }
+  .field-label { margin: 0 0 6px; font-size: 12px; color: #5C6270; font-weight: 500; }
+  .field {
+    display: flex; align-items: center; gap: 8px; border: 1px solid #EAEBEF;
+    border-radius: 8px; padding: 10px 12px; margin-bottom: 18px; transition: border-color .15s;
+  }
+  .field:focus-within { border-color: #4F46E5; }
+  .field i.leading { font-size: 16px; color: #9296A1; }
+  .field input {
+    flex: 1; border: none; outline: none; font-size: 13px; color: #141519; font-family: inherit;
+    background: transparent;
+  }
+  .field input::placeholder { color: #9296A1; }
+  .toggle-eye { font-size: 16px; color: #9296A1; cursor: pointer; }
+  .error-msg {
+    display: none; background: #FCEBEB; color: #A32D2D; font-size: 12px;
+    padding: 8px 12px; border-radius: 8px; margin-bottom: 16px;
+  }
+  .btn-submit {
+    background: #4F46E5; color: #FFFFFF; border: none; border-radius: 8px;
+    padding: 12px; font-size: 14px; font-weight: 500; cursor: pointer; font-family: inherit;
+  }
+  .btn-submit:hover { background: #4338CA; }
+  .footer-note { margin: 22px 0 0; font-size: 11px; color: #9296A1; text-align: center; }
+</style>
+</head>
+<body>
+
+<div class="login-card">
+  <div class="brand-panel">
+    <div class="brand-header">
+      <div class="brand-mark"><i class="ti ti-building-factory-2"></i></div>
+      <span class="brand-name">Consultas <span class="light">FACTORY</span></span>
+    </div>
+    <p class="brand-tagline">Plataforma de consulta y cálculo de desperdicio sobre Factory.</p>
+
+    <div class="illustration">
+      <div class="circle" style="width:150px;height:150px;background:#3730A3;top:14px;left:6px;"></div>
+      <div class="circle" style="width:96px;height:96px;background:#7C74EE;top:66px;left:108px;"></div>
+      <div class="circle" style="width:50px;height:50px;background:#EEF0FE;top:6px;left:148px;"></div>
+
+      <div class="icon-chip" style="top:92px;left:32px;width:60px;height:60px;">
+        <i class="ti ti-chart-line" style="font-size:24px;"></i>
+      </div>
+      <div class="icon-chip" style="top:22px;left:172px;width:44px;height:44px;">
+        <i class="ti ti-package" style="font-size:20px;"></i>
+      </div>
+      <div class="icon-chip" style="top:130px;left:6px;width:44px;height:44px;">
+        <i class="ti ti-clipboard-list" style="font-size:20px;"></i>
+      </div>
+      <div class="icon-chip" style="top:158px;left:120px;width:44px;height:44px;">
+        <i class="ti ti-gauge" style="font-size:20px;"></i>
+      </div>
+
+      <div class="stat-badge">
+        <div class="stat-icon"><i class="ti ti-arrow-down-right"></i></div>
+        <div>
+          <p class="stat-label">Desperdicio prom.</p>
+          <p class="stat-value">9.06%</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="form-panel">
+    <p class="form-title">Iniciar sesión</p>
+    <p class="form-subtitle">Ingresa tus credenciales para continuar.</p>
+
+    <div class="error-msg" id="error-msg">Usuario o contraseña incorrectos.</div>
+
+    <form method="post" action="#" id="login-form">
+      <p class="field-label">Usuario</p>
+      <div class="field">
+        <i class="ti ti-user leading"></i>
+        <input type="text" name="username" placeholder="nombre.usuario" autocomplete="username" required>
+      </div>
+
+      <p class="field-label">Contraseña</p>
+      <div class="field">
+        <i class="ti ti-lock leading"></i>
+        <input type="password" id="password" name="password" placeholder="••••••••" autocomplete="current-password" required>
+        <i class="ti ti-eye toggle-eye" id="toggle-eye"></i>
+      </div>
+
+      <button type="submit" class="btn-submit" style="width:100%; margin-top: 8px;">Iniciar sesión</button>
+    </form>
+
+    <p class="footer-note">PLASTITEC · Tecnología de Información</p>
+  </div>
+</div>
+
+<script>
+  const pwInput = document.getElementById('password');
+  const eyeIcon = document.getElementById('toggle-eye');
+  eyeIcon.addEventListener('click', () => {
+    const isHidden = pwInput.type === 'password';
+    pwInput.type = isHidden ? 'text' : 'password';
+    eyeIcon.className = isHidden ? 'ti ti-eye-off toggle-eye' : 'ti ti-eye toggle-eye';
+  });
+</script>
+
+</body>
+</html>

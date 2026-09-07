@@ -10,6 +10,11 @@
     --primario: #4F46E5;
     --primario-oscuro: #4338CA;
     --primario-suave: #EEF0FE;
+    /* Acentos decorativos SOLO de la ilustración del login (círculos de
+       fondo) -- variantes de índigo más oscuras/claras que --primario,
+       sin uso fuera de esa ilustración. */
+    --login-ilust-1: #3730A3;
+    --login-ilust-2: #7C74EE;
     --fondo: #FBFBFC;
     --superficie: #FFFFFF;
     --borde: #EAEBEF;
@@ -371,7 +376,10 @@ input[type="date"]:focus, input[type="password"]:focus {
 .sec-label.sec-label-detalle { color: var(--texto-2); font-weight: 700; }
 
 /* =========================================================================
-   AUTENTICACIÓN (login / cambiar contraseña)
+   CAMBIAR CONTRASEÑA (cambiar_password.html, vía base_auth.html) -- login.html
+   ya NO usa estas clases (ver sección "LOGIN" más abajo, rediseño sobre
+   mockup_login_consultas_factory.html); se dejan intactas para no afectar
+   esta otra pantalla, que no fue parte del rediseño pedido.
    ========================================================================= */
 body.auth { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: var(--s-4); }
 .auth-wrap { width: 100%; max-width: 400px; }
@@ -383,6 +391,122 @@ body.auth { display: flex; align-items: center; justify-content: center; min-hei
 .auth-card h1 { font-size: 18px; font-weight: 700; margin-bottom: 4px; }
 .auth-card .lead { font-size: 13px; color: var(--texto-2); margin-bottom: var(--s-4); }
 .auth-fields { display: flex; flex-direction: column; gap: var(--s-3); margin-bottom: var(--s-4); }
+
+/* =========================================================================
+   LOGIN (login.html) -- rediseño sobre mockup_login_consultas_factory.html
+   (referencia visual exacta, ver CLAUDE.md/PENDIENTES.md). Página standalone
+   (NO extiende base_auth.html -- así cambiar_password.html, que sí sigue
+   usando ese base, queda sin tocar). Todas las clases van prefijadas
+   "login-" a propósito: el resto de la app ya usa `.field`/`.field-label`
+   (macros.html, `ui.field()`) con un layout distinto (columna, sin ícono ni
+   borde) -- reusar esos nombres aquí habría chocado con esos estilos.
+   ========================================================================= */
+body.login-page {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: var(--fondo); font-family: var(--sans); padding: var(--s-4);
+}
+.login-card {
+    background: var(--superficie); border-radius: 14px; overflow: hidden;
+    display: grid; grid-template-columns: 1fr 1.1fr;
+    width: 900px; max-width: 100%; min-height: 480px; box-shadow: var(--sombra);
+}
+.login-brand-panel {
+    background: var(--primario); padding: 40px 36px; display: flex; flex-direction: column;
+    position: relative; overflow: hidden;
+}
+.login-brand-header { display: flex; align-items: center; gap: 10px; z-index: 2; }
+.login-brand-mark {
+    width: 34px; height: 34px; border-radius: var(--r-sm); background: var(--superficie);
+    display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+.login-brand-mark i { font-size: 19px; color: var(--primario); }
+.login-brand-name { color: var(--superficie); font-size: 17px; font-weight: 500; }
+.login-brand-name .light { font-weight: 500; opacity: .85; }
+.login-brand-tagline { color: var(--primario-suave); font-size: 13px; line-height: 1.6; max-width: 230px; margin: 16px 0 0; }
+.login-illustration { flex: 1; position: relative; margin-top: 10px; }
+.login-circle { position: absolute; border-radius: 50%; }
+.login-icon-chip {
+    position: absolute; background: var(--superficie); border-radius: var(--r-sm);
+    display: flex; align-items: center; justify-content: center;
+}
+.login-icon-chip i { color: var(--primario); }
+.login-stat-badge {
+    position: absolute; bottom: 12px; left: 8px; background: var(--superficie); border-radius: var(--r-sm);
+    padding: 10px 14px; display: flex; align-items: center; gap: 10px; min-width: 160px;
+}
+.login-stat-icon { width: 30px; height: 30px; border-radius: var(--r-sm); background: var(--primario-suave); display: flex; align-items: center; justify-content: center; }
+.login-stat-icon i { font-size: 16px; color: var(--verde); }
+.login-stat-label { margin: 0; font-size: 11px; color: var(--texto-3); }
+.login-stat-value { margin: 0; font-size: 15px; font-weight: 500; color: var(--texto); }
+
+.login-form-panel { padding: 48px 52px; display: flex; flex-direction: column; justify-content: center; }
+.login-form-title { margin: 0 0 6px; font-size: 21px; font-weight: 500; color: var(--texto); }
+.login-form-subtitle { margin: 0 0 28px; font-size: 13px; color: var(--texto-2); }
+.login-field-label { margin: 0 0 6px; font-size: 12px; color: var(--texto-2); font-weight: 500; }
+.login-field {
+    display: flex; align-items: center; gap: 8px; border: 1px solid var(--borde);
+    border-radius: var(--r-sm); padding: 10px 12px; margin-bottom: 18px; transition: border-color .15s;
+}
+.login-field:focus-within { border-color: var(--primario); }
+.login-field i.login-leading { font-size: 16px; color: var(--texto-3); }
+/* El input queda TOTALMENTE desnudo (sin borde/padding/box-shadow propios) a
+   propósito -- el único indicador de foco es el borde de `.login-field`
+   (arriba, vía :focus-within). Hace falta anular explícitamente border/
+   padding/box-shadow (incluso en :focus, con la MISMA especificidad que la
+   regla compartida) porque `input[type="text"]:focus`/`input[type="password"]
+   :focus` ya existen como estilo GLOBAL de formularios (línea ~327, usado
+   por `.input` de macros.html en el resto de la app) y agregan su propio
+   box-shadow -- sin esto se ve un glow cuadrado encimado sobre el borde
+   redondeado del campo, desalineado (bug reportado). No se toca esa regla
+   compartida, se neutraliza solo aquí. */
+.login-field input {
+    flex: 1; border: none; outline: none; padding: 0; margin: 0; border-radius: 0; box-shadow: none;
+    font-size: 13px; color: var(--texto); font-family: inherit; background: transparent;
+}
+.login-field input:focus {
+    border: none; outline: none; box-shadow: none;
+}
+.login-field input::placeholder { color: var(--texto-3); }
+/* Autofill de Chrome: sin esto, el navegador pinta su propio fondo (a veces
+   azulado, a veces amarillo) por encima del `background: transparent` de
+   arriba en cuanto autocompleta -- se sobreescribe con un box-shadow inset
+   del mismo color de superficie (truco estándar, no hay otra forma de
+   cambiar el fondo de autofill en Chrome/Safari). El `transition` con
+   delay larguísimo evita que Chrome reaplique su propio color un instante
+   después con una animación visible. */
+.login-field input:-webkit-autofill,
+.login-field input:-webkit-autofill:hover,
+.login-field input:-webkit-autofill:focus {
+    -webkit-box-shadow: 0 0 0px 1000px var(--superficie) inset;
+    -webkit-text-fill-color: var(--texto);
+    transition: background-color 5000s ease-in-out 0s;
+}
+.login-toggle-eye { font-size: 16px; color: var(--texto-3); cursor: pointer; }
+/* Mismos colores que .alert-error (línea de arriba) -- NO se reutiliza la
+   escala verde/amber/naranja de % de desperdicio para esto, a propósito
+   (esa escala mide un resultado calculado, no un error de credenciales). */
+.login-error-msg {
+    background: #FCECE8; color: #9A3520; font-size: 12px;
+    padding: 8px 12px; border-radius: var(--r-sm); margin-bottom: 16px;
+}
+.login-btn-submit {
+    width: 100%; margin-top: 8px;
+    background: var(--primario); color: var(--superficie); border: none; border-radius: var(--r-sm);
+    padding: 12px; font-size: 14px; font-weight: 500; cursor: pointer; font-family: inherit;
+}
+.login-btn-submit:hover { background: var(--primario-oscuro); }
+.login-footer-note { margin: 22px 0 0; font-size: 11px; color: var(--texto-3); text-align: center; }
+
+/* Responsive (decisión de diseño, ver PENDIENTES.md): bajo 760px se OCULTA
+   el panel de ilustración (decorativo, no aporta funcionalidad) y el panel
+   de formulario pasa a ocupar el ancho completo de la tarjeta -- el login
+   sigue siendo 100% usable en pantallas angostas, solo se pierde el
+   adorno visual, no información. */
+@media (max-width: 760px) {
+    .login-card { grid-template-columns: 1fr; width: 100%; min-height: 0; }
+    .login-brand-panel { display: none; }
+    .login-form-panel { padding: 36px 24px; }
+}
 
 /* =========================================================================
    FILTROS DE RESULTADO (pills / segmented)

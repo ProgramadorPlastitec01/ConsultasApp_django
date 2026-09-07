@@ -1,21 +1,94 @@
-{% extends "base_auth.html" %}
-{% import "macros.html" as ui %}
-{% block title %}Ingresar — Consultas Fact{% endblock %}
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ingresar — Consultas Fact</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/tabler-icons/3.46.0/tabler-icons.min.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
+</head>
+<body class="login-page">
 
-{% block auth_content %}
-    <h1>Ingresar</h1>
-    <p class="lead">Accede al sistema de consultas de producción.</p>
-
-    {% if error %}
-        <div class="alert alert-error">{{ error }}</div>
-    {% endif %}
-
-    <form method="POST" action="{{ url_for('login') }}">
-        {{ csrf_input }}
-        <div class="auth-fields">
-            {{ ui.field('Usuario', 'usuario', required=true, autofocus=true) }}
-            {{ ui.field('Contraseña', 'password', tipo='password', required=true) }}
+<div class="login-card">
+    <div class="login-brand-panel">
+        <div class="login-brand-header">
+            <div class="login-brand-mark"><i class="ti ti-building-factory-2"></i></div>
+            <span class="login-brand-name">Consultas <span class="light">FACTORY</span></span>
         </div>
-        {{ ui.btn('Ingresar', submit=true, clases='btn-block') }}
-    </form>
-{% endblock %}
+        <p class="login-brand-tagline">Plataforma de consulta y cálculo de desperdicio sobre Factory.</p>
+
+        <div class="login-illustration">
+            <div class="login-circle" style="width:150px;height:150px;background:var(--login-ilust-1);top:14px;left:6px;"></div>
+            <div class="login-circle" style="width:96px;height:96px;background:var(--login-ilust-2);top:66px;left:108px;"></div>
+            <div class="login-circle" style="width:50px;height:50px;background:var(--primario-suave);top:6px;left:148px;"></div>
+
+            <div class="login-icon-chip" style="top:92px;left:32px;width:60px;height:60px;">
+                <i class="ti ti-chart-line" style="font-size:24px;"></i>
+            </div>
+            <div class="login-icon-chip" style="top:22px;left:172px;width:44px;height:44px;">
+                <i class="ti ti-package" style="font-size:20px;"></i>
+            </div>
+            <div class="login-icon-chip" style="top:130px;left:6px;width:44px;height:44px;">
+                <i class="ti ti-clipboard-list" style="font-size:20px;"></i>
+            </div>
+            <div class="login-icon-chip" style="top:158px;left:120px;width:44px;height:44px;">
+                <i class="ti ti-gauge" style="font-size:20px;"></i>
+            </div>
+
+            <div class="login-stat-badge">
+                <div class="login-stat-icon"><i class="ti ti-arrow-down-right"></i></div>
+                <div>
+                    <p class="login-stat-label">Desperdicio prom.</p>
+                    <p class="login-stat-value">9.06%</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="login-form-panel">
+        <p class="login-form-title">Iniciar sesión</p>
+        <p class="login-form-subtitle">Ingresa tus credenciales para continuar.</p>
+
+        {% if error %}
+        <div class="login-error-msg">{{ error }}</div>
+        {% endif %}
+
+        <form method="POST" action="{{ url_for('login') }}" id="login-form">
+            {{ csrf_input }}
+            <p class="login-field-label">Usuario</p>
+            <div class="login-field">
+                <i class="ti ti-user login-leading"></i>
+                <input type="text" name="usuario" placeholder="nombre.usuario" autocomplete="username" required autofocus>
+            </div>
+
+            <p class="login-field-label">Contraseña</p>
+            <div class="login-field">
+                <i class="ti ti-lock login-leading"></i>
+                <input type="password" id="login-password" name="password" placeholder="••••••••" autocomplete="current-password" required>
+                <i class="ti ti-eye login-toggle-eye" id="login-toggle-eye"></i>
+            </div>
+
+            <button type="submit" class="login-btn-submit">Iniciar sesión</button>
+        </form>
+
+        <p class="login-footer-note">PLASTITEC · Tecnología de Información</p>
+    </div>
+</div>
+
+<script>
+    var pwInput = document.getElementById('login-password');
+    var eyeIcon = document.getElementById('login-toggle-eye');
+    if (pwInput && eyeIcon) {
+        eyeIcon.addEventListener('click', function () {
+            var isHidden = pwInput.type === 'password';
+            pwInput.type = isHidden ? 'text' : 'password';
+            eyeIcon.className = isHidden ? 'ti ti-eye-off login-toggle-eye' : 'ti ti-eye login-toggle-eye';
+        });
+    }
+</script>
+
+</body>
+</html>

@@ -1401,6 +1401,124 @@ detalle op1) que mostraban el mismo campo `CMP` ya visible como
   y "% Excedente" siguen formateadas en su posición correcta (7, 8 y 26
   respectivamente). `check`/`smoke_test`/46 tests en verde.
 
+### Rediseño de la pantalla de login — 07-sep-2026
+
+Rodrigo pidió llevar el mockup `mockup_login_consultas_factory.html` (raíz
+del repo, solo referencia visual, no se ejecuta) a la plantilla real,
+colores/layout/iconos/ilustración incluidos. Cambio exclusivamente de
+presentación -- no se tocó `cuentas/views.py` (hashing, roles, sesión).
+
+- **Decisión clave:** `templates/login.html` dejó de extender
+  `base_auth.html` y pasó a ser un HTML standalone (su propio
+  `<!DOCTYPE>`/`<head>`/`<body>`) que reproduce el mockup con Jinja2
+  (`url_for`, `csrf_input`, `{% if error %}`). Motivo: `cambiar_password.html`
+  también extiende `base_auth.html` y NO era parte de este rediseño --
+  tocar `base_auth.html` habría cambiado su apariencia sin que se pidiera.
+  `base_auth.html`/`cambiar_password.html` quedaron intactos, confirmado
+  por HTTP real (ver Validado).
+- **Campos/flujo sin cambios:** el formulario sigue usando `name="usuario"`/
+  `name="password"`, método POST a `{{ url_for('login') }}` y
+  `{{ csrf_input }}` -- los mismos que ya esperaba `login_view`
+  (`cuentas/views.py`). El error de credenciales inválidas se muestra en
+  `.login-error-msg` (antes `.alert-error`) vía el mismo context var
+  `error` que ya pasaba la vista. No existía ningún "¿olvidaste tu
+  contraseña?" que quitar (verificado por grep, cero resultados).
+- **Assets:** Tabler Icons vía CDN (`cdnjs.cloudflare.com/.../tabler-icons`,
+  misma versión que el mockup) -- nueva, no existía en el proyecto antes
+  de este cambio (ninguna otra plantilla la usa). Inter ya se cargaba en
+  `base.html`/`base_auth.html`; como `login.html` ya no extiende ninguno
+  de los dos, se reusó el mismo `<link>` (mismos pesos 400-800) en vez de
+  duplicar uno nuevo con menos pesos como tenía el mockup.
+- **CSS:** clases nuevas en `static/css/styles.css`, TODAS prefijadas
+  `login-` (`.login-card`, `.login-brand-panel`, `.login-field`, etc.) --
+  el resto de la app ya usa `.field`/`.field-label` (macros.html) con un
+  layout distinto (columna, sin ícono/borde); reusar esos nombres habría
+  chocado. El mensaje de error reusa los mismos colores que `.alert-error`
+  (`#FCECE8`/`#9A3520`), NO la escala verde/amber/naranja de % de
+  desperdicio (esa mide un resultado calculado, no un error de
+  credenciales -- ver CLAUDE.md). Colores de marca/ilustración vía los
+  tokens existentes (`--primario`, `--texto-*`, etc.); se agregaron 2
+  tokens nuevos (`--login-ilust-1/2`) solo para los círculos decorativos
+  de la ilustración, sin uso fuera de ahí.
+- **Responsive (decisión documentada):** bajo 760px se OCULTA el panel de
+  ilustración (decorativo) y el panel de formulario pasa a ocupar el
+  ancho completo -- el login sigue siendo 100% usable, solo se pierde el
+  adorno visual. Ver comentario en `styles.css` junto al `@media`.
+- **Validado con HTTP real** (servidor de pruebas local, usuarios
+  temporales creados y borrados al final):
+  - GET `/login` sin sesión → 200, estructura nueva presente
+    (`login-card`, `login-field`, `login-btn-submit`), campos
+    `name="usuario"`/`name="password"` y `csrfmiddlewaretoken` presentes.
+  - POST con credenciales inválidas → 401 (sin cambio), mensaje "Usuario o
+    contraseña incorrectos." visible dentro de `.login-error-msg`, diseño
+    intacto.
+  - POST con usuario real válido (`debe_cambiar=False`) → 302 a `/`,
+    sesión con `session.usuario`/`session.rol` correctos (verificado en
+    `base.html`: avatar, nombre y rol "Consulta" visibles).
+  - POST con usuario real válido (`debe_cambiar=True`) → 302 a
+    `/cambiar-password`; esa página siguió sirviendo `cambiar_password.html`
+    (título "Cambiar contraseña — Consultas Fact", clase `auth-card`,
+    banner "Debes establecer...") -- flujo y plantilla sin regresión.
+  - `manage.py check` / `smoke_test` / 46 tests unitarios en verde.
+- **No verificado con navegador real** (sin herramienta de automatización
+  de navegador disponible en esta sesión): el toggle del ojo (JS plano,
+  mismo patrón exacto que el mockup, solo con ids/clases renombrados) se
+  validó por revisión de código, no por click real en un navegador --
+  si Rodrigo nota algo raro en el toggle, revisar ahí primero.
+
+### Fix — 2 regresiones reportadas por Rodrigo tras el rediseño del login — 07-sep-2026
+
+1. **Ícono del ojo invisible (y en realidad TODOS los íconos Tabler de la
+   página).** Causa raíz: el `<link>` copiado tal cual del mockup apuntaba
+   a `tabler-icons/2.44.0/iconfont/tabler-icons.min.css` -- verificado con
+   `Invoke-WebRequest` que esa URL da **404** (esa versión no existe en
+   cdnjs; consultado `api.cdnjs.com/libraries/tabler-icons`, las
+   versiones reales son 1.x y 3.x, nunca 2.x, y desde 3.x el CSS vive en
+   la raíz del paquete, no en una carpeta `iconfont/`). Sin el `@font-face`
+   cargado, NINGÚN ícono `ti-*` se veía (el del ojo se notó primero por
+   ser el único interactivo). El JS del toggle nunca estuvo roto -- el
+   ícono sobre el que hacía clic simplemente no se veía.
+   - **Fix:** `<link>` actualizado a
+     `tabler-icons/3.46.0/tabler-icons.min.css` (versión real, confirmada
+     200 OK, con la fuente `.woff2` también verificada alcanzable, y los
+     mismos nombres de clase `ti`/`ti-eye`/`ti-eye-off`/`ti-user`/etc. que
+     ya usa la plantilla -- no hubo que tocar el HTML, solo la URL).
+2. **Glow cuadrado y desalineado al enfocar "Usuario".** Causa raíz: una
+   regla GLOBAL ya existente (`static/css/styles.css` línea ~327,
+   `input[type="text"]:focus, input[type="password"]:focus { box-shadow:
+   0 0 0 3px rgba(79,70,229,.15); ... }`, usada por `.input` de
+   `macros.html` en el resto de la app) matchea también los `<input>` del
+   login por su atributo `type` -- mismo problema con la regla base
+   (no-focus) que agrega `padding: 9px 11px`. El wrapper `.login-field` sí
+   pintaba su borde índigo limpio (`:focus-within`), pero el input de
+   adentro sumaba su propio box-shadow cuadrado encima -- de ahí el efecto
+   "doble borde desalineado".
+   - **Fix:** NO se tocó la regla compartida (la usan otras pantallas).
+     Se agregó `.login-field input` (reset total: sin borde/padding/
+     radius/box-shadow propios) y `.login-field input:focus` (misma
+     especificidad que la regla global -- `(0,2,1)` ambas -- pero
+     definida después en el archivo, así gana por orden de aparición).
+     Único indicador de foco que queda: el borde de `.login-field` vía
+     `:focus-within`.
+   - **De paso** (pedido explícito): fix de autofill de Chrome
+     (`:-webkit-autofill` con `-webkit-box-shadow` inset color superficie
+     + `-webkit-text-fill-color` + `transition` de delay largo) para que
+     el navegador no pinte su propio fondo por encima del campo al
+     autocompletar usuario/contraseña.
+- **Validado por HTTP real:** GET `/login` devuelve el `<link>` nuevo
+  (`tabler-icons/3.46.0/...`, 200 confirmado); el CSS servido por Django
+  contiene `.login-field input:focus { border: none; outline: none;
+  box-shadow: none; }` y las reglas de `-webkit-autofill`.
+  `check`/`smoke_test`/46 tests en verde.
+- **No verificado con clic real en Chrome** (mismo límite de la sesión
+  anterior, sin herramienta de automatización de navegador): la
+  especificidad CSS se calculó y confirmó a mano (ambas reglas en
+  `(0,2,1)`, la de `.login-field` definida después → gana), y la URL del
+  CDN se confirmó alcanzable con fuente incluida -- pero no hay captura
+  de pantalla real de esta sesión. Si el glow persiste o el autofill se
+  ve distinto en la práctica, revisar primero si el navegador de Rodrigo
+  cachea el `styles.css`/CSS del CDN viejo (recargar sin caché).
+
 ---
 
 ## Roadmap heredado de CLAUDE.md (no relacionado con la migración en sí, pero vigente)
