@@ -96,8 +96,11 @@
         // consumo teórico vs real (MASTER/MASTER1, EMP001_PROD) -- ver PENDIENTES.md.
         NOMBRE_COMPONENTE: 'Descripción del código', CONSUMO_TEORICO: 'Consumo teórico',
         PCT_EXCEDENTE: '% Excedente',
+        // Centro de costos (CEN, columna CHAR(4) en OP) -- pedido explícito
+        // de negocio, ver PENDIENTES.md.
+        CEN: 'CEN',
     };
-    const CABECERA_ORDEN = ['OP', 'COD', 'CANTP', 'CANTE', 'CANTM', 'NOM', 'CMP', 'FECHA_I', 'FECHA_T', 'NOTA'];
+    const CABECERA_ORDEN = ['OP', 'COD', 'CANTP', 'CANTE', 'CANTM', 'NOM', 'CMP', 'FECHA_I', 'FECHA_T', 'NOTA', 'CEN'];
     const CHEV = '<span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 6l6 6-6 6"/></svg></span>';
 
     function escapeHtml(s) {
@@ -247,9 +250,24 @@
     // por renderPagina() (no hace falta re-cablear al cambiar de página).
     const ETIQUETAS_DETALLE = ETIQUETAS;
 
-    function celdaDetalle(col, v) {
+    function celdaDetalle(col, v, fila) {
         if (col === 'PCT_EXCEDENTE' && v !== null && v !== undefined) {
             return escapeHtml(v) + '%';
+        }
+        // "Cantidad" del ítem con mayor consumo real de un componente
+        // repartido en 2+ filas dentro de la misma orden: se muestra el
+        // TOTAL (ya es lo que se usó para calcular % Excedente) con el
+        // desglose de los sumandos debajo, en letra chica -- pedido
+        // explícito de negocio para que la suma se vea (caso real OP
+        // 466602 / "2B02006350": 11200 + 246, ver PENDIENTES.md). Las
+        // demás filas del grupo no traen SUMA_PRODUCTO_TOTAL -- se
+        // muestran igual que siempre.
+        if (col === 'CANT' && fila && fila.SUMA_PRODUCTO_TOTAL !== null && fila.SUMA_PRODUCTO_TOTAL !== undefined) {
+            var colorSuma = (fila.PCT_EXCEDENTE !== null && fila.PCT_EXCEDENTE !== undefined && fila.PCT_EXCEDENTE > 0)
+                ? 'var(--naranja-txt)' : 'var(--verde)';
+            var desglose = fila.SUMA_PRODUCTO_DESGLOSE.map(function (n) { return celda(n); }).join(' + ');
+            return celda(fila.SUMA_PRODUCTO_TOTAL)
+                + '<span class="suma-producto" style="color:' + colorSuma + ';">(' + desglose + ')</span>';
         }
         return celda(v);
     }
@@ -282,7 +300,7 @@
         });
         const encabezados = columnas.map(function (c) { return '<th>' + escapeHtml(ETIQUETAS_DETALLE[c] || c) + '</th>'; }).join('');
         const filasHtml = filas.map(function (f) {
-            return '<tr>' + columnas.map(function (c) { return '<td class="mono">' + celdaDetalle(c, f[c]) + '</td>'; }).join('') + '</tr>';
+            return '<tr>' + columnas.map(function (c) { return '<td class="mono">' + celdaDetalle(c, f[c], f) + '</td>'; }).join('') + '</tr>';
         }).join('');
         return '<div class="tabla-wrap"><table><thead><tr>' + encabezados + '</tr></thead><tbody>' + filasHtml + '</tbody></table></div>';
     }

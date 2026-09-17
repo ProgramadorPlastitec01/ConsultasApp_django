@@ -122,6 +122,36 @@ def _generar_excel_consumo(filas_export):
     "Componente (OP)"/"Componente (Detalle)" (mismo campo `CMP`, de la
     cabecera y del detalle op1) se quitaron del Excel a pedido explícito
     de negocio -- no aportan información distinta de "Materiales (CMP)".
+
+    4 columnas nuevas (pedido explícito de negocio, ver PENDIENTES.md):
+    "Clase OP" (4 primeros caracteres de `cab.COD`, calculado en
+    `_consultar_consumo_completo`) va INMEDIATAMENTE antes de "Código";
+    "Clase Prod" (mismo criterio, sobre `det.COD` -- el producto que se
+    CONSUME, no el de la OP) va antes de "Código (Detalle)"; "Tamaño"
+    (número pegado a "ml" extraído de `cab.NOM`, ver `_extraer_tamano_ml`)
+    y "CEN" (centro de costos, `cab.CEN`, CHAR(4) en OP) van pegados
+    después de "Nombre", en ese orden.
+
+    "Suma producto" (`registro.SUMA_PRODUCTO_TOTAL`, ver
+    `_marcar_suma_producto`): cuando un mismo componente se reparte en 2+
+    ítems de la misma OP, muestra el TOTAL (suma de todos los ítems del
+    grupo) solo en la fila del ítem de MAYOR cantidad; en las demás filas
+    del grupo queda vacía -- pedido explícito de negocio para que el %
+    Excedente (ya calculado sobre esa suma) se entienda visualmente sin
+    tener que buscar las otras filas del mismo código (caso real OP
+    466602 / "2B02006350": 11200 + 246 = 11446). Va pegada a "Cantidad
+    (Detalle)".
+
+    "DES (Nota)" (`cab.DES_NOTA`, calculado en `_consultar_consumo_completo`
+    con `_es_fila_desperdicio`, MISMO patrón "DES X ..." que el módulo
+    protegido): nota de desperdicio real encontrada en el campo DES de
+    CUALQUIER ítem Kardex de la orden (op1 no tiene DES) -- se excluyen a
+    propósito los DES que son solo un número de referencia (ej. "50909",
+    caso real OP 466602). Va pegada después de "Cant. Entregada", a nivel
+    de cabecera (se repite igual en todas las filas de la orden, como
+    CEN/Clase OP) -- pedido explícito de negocio, SOLO para Excel, la
+    pantalla no cambia (el DES crudo por ítem sigue viéndose igual en el
+    detalle, columna "DES" al final).
     """
     wb = Workbook()
     ws = wb.active
@@ -132,13 +162,14 @@ def _generar_excel_consumo(filas_export):
     left = Alignment(horizontal="left", vertical="center")
 
     encabezados = [
-        "OP", "Código", "Nombre", "Cant. Programada", "Cant. Entregada", "Cant. Merma",
+        "OP", "Clase OP", "Código", "Nombre", "Tamaño", "CEN",
+        "Cant. Programada", "Cant. Entregada", "DES (Nota)", "Cant. Merma",
         "Fecha Inicio", "Fecha Término", "Nota",
         "Materiales (CMP)", "Mano de obra (CMO)", "CF (CCF)", "Total",
         "Lotes teóricos",
         "Fuente",
-        "Código (Detalle)", "Descripción del código",
-        "Cantidad (Detalle)", "Documento", "Lote",
+        "Clase Prod", "Código (Detalle)", "Descripción del código",
+        "Cantidad (Detalle)", "Suma producto", "Documento", "Lote",
         "Cantidad 1", "Vencimiento", "VMP", "DES",
         "Consumo teórico", "% Excedente",
     ]
@@ -148,8 +179,8 @@ def _generar_excel_consumo(filas_export):
         c.fill = header_fill
         c.alignment = left
 
-    COL_FECHA_I, COL_FECHA_T = 7, 8
-    COL_PCT_EXCEDENTE = 26
+    COL_FECHA_I, COL_FECHA_T = 11, 12
+    COL_PCT_EXCEDENTE = 32
 
     fila = 2
     for registro in filas_export:
@@ -164,14 +195,16 @@ def _generar_excel_consumo(filas_export):
             fecha_t = fecha_t.date()
 
         valores = [
-            cab.get("OP"), cab.get("COD"), cab.get("NOM"),
-            cab.get("CANTP"), cab.get("CANTE"), cab.get("CANTM"),
+            cab.get("OP"), cab.get("CLASE_OP"), cab.get("COD"), cab.get("NOM"),
+            cab.get("TAMANO"), cab.get("CEN"),
+            cab.get("CANTP"), cab.get("CANTE"), cab.get("DES_NOTA"), cab.get("CANTM"),
             fecha_i, fecha_t, cab.get("NOTA"),
             cab.get("CMP"), cab.get("CMO"), cab.get("CCF"), cab.get("TOTAL_COSTO"),
             cab.get("LOTES_TEORICOS"),
             "Kardex" if es_kardex else "op1",
-            det.get("COD"), det.get("NOMBRE_COMPONENTE"),
-            det.get("CANT"), det.get("DOC"), det.get("LOTE"),
+            det.get("CLASE_PROD"), det.get("COD"), det.get("NOMBRE_COMPONENTE"),
+            det.get("CANT"), registro.get("SUMA_PRODUCTO_TOTAL"),
+            det.get("DOC"), det.get("LOTE"),
             None if es_kardex else det.get("CANT1"),
             None if es_kardex else det.get("VENCE"),
             det.get("VMP") if es_kardex else None,
@@ -186,10 +219,10 @@ def _generar_excel_consumo(filas_export):
                 celda.number_format = '0.00"%"'
         fila += 1
 
-    anchos = [10, 14, 30, 14, 14, 12, 14, 14, 24,
+    anchos = [10, 10, 14, 30, 10, 8, 14, 14, 24, 12, 14, 14, 24,
               14, 14, 12, 14, 13,
               9,
-              16, 30, 16, 14, 12, 12, 14, 12, 24,
+              11, 16, 30, 16, 14, 14, 12, 12, 14, 12, 24,
               15, 13]
     for i, ancho in enumerate(anchos, start=1):
         ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = ancho

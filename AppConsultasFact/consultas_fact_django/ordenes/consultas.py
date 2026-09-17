@@ -18,6 +18,7 @@ UNICO que cambia:
 No incluye: exportacion (Excel/PDF), plantillas, ni el resto del pipeline de
 presentacion (_agrupar_ponderado, _resumen_ordenes, etc.) -- eso es Fase 4.
 """
+import re
 from datetime import datetime
 
 from calculo_desperdicio import (
@@ -39,6 +40,14 @@ from calculo_desperdicio import (
 from factory_db.conexion import get_emp001_prod_connection, get_factory_connection
 
 CABECERA_COLUMNAS = "OP, COD, CANTP, CANTE, CANTM, NOM, CMP, FECHA_I, FECHA_T, NOTA"
+# CEN (centro de costos, CHAR(4) en OP -- confirmado real con INFORMATION_
+# SCHEMA y datos reales, ej. 'F2  '/'I3  '/'EM  ', requiere .strip()) --
+# SOLO para "Consumo de ordenes" (listado en pantalla + Excel, pedido
+# explicito de negocio, ver PENDIENTES.md). Constante SEPARADA de
+# CABECERA_COLUMNAS a proposito: esa la sigue usando TAL CUAL
+# `_consultar_ordenes` (Cálculo de desperdicio, modulo protegido) -- no se
+# le agrega CEN sin que lo hayan pedido ahi.
+CABECERA_COLUMNAS_CONSUMO = CABECERA_COLUMNAS + ", CEN"
 # Cabecera + costos (CMP=Materiales, CMO=Mano de obra, CCF=CF) -- solo para
 # el export a Excel de "Consumo de ordenes" (ver PENDIENTES.md). Columnas
 # confirmadas reales/numericas en OP (INFORMATION_SCHEMA) antes de usarlas.
@@ -46,7 +55,7 @@ CABECERA_COLUMNAS = "OP, COD, CANTP, CANTE, CANTM, NOM, CMP, FECHA_I, FECHA_T, N
 # se reutiliza el mismo valor para "Materiales" -- confirmado con 5 ordenes
 # reales que CMP/CMO/CCF son EXACTAMENTE iguales a LMP/LMO/LCF (columnas
 # gemelas en OP), asi que no hace falta pedir LMP/LMO/LCF por separado.
-CABECERA_COLUMNAS_EXPORT = CABECERA_COLUMNAS + ", CMO, CCF"
+CABECERA_COLUMNAS_EXPORT = CABECERA_COLUMNAS_CONSUMO + ", CMO, CCF"
 DETALLE_COLUMNAS = "OP, COD, CANT, CMP, DOC, LOTE, CANT1, VENCE"
 KARDEX_COLUMNAS = "OP_OC, COD, CANT, VMP, DOC, LOTE, DES"
 # Mismas columnas de arriba + el nombre del componente, vía JOIN con
@@ -75,6 +84,25 @@ PREFIJOS_PRODUCTO_VALIDOS = ("2A02", "2A03", "2A04", "2A05", "2A06", "2A10", "2B
 # Limite real del driver ODBC (~2100 parametros por consulta) -- ver
 # _fetch_por_ops_en_lotes. Identico al de app.py, no es arbitrario.
 CHUNK_SIZE_IN = 500
+
+# "Tamaño" del Excel de "Consumo de ordenes" (ver PENDIENTES.md): extrae de
+# NOM el numero pegado a "ml" -- verificado con nombres reales de Factory,
+# el formato NO es uniforme: "100mL", "250 mL" (con espacio), "2000ML"
+# (mayuscula), "100ML" -- de ahi re.IGNORECASE y el \s* opcional. A
+# proposito NO matchea "mm" (milimetros, aparece en nombres de manga/lay
+# flat, ej. "270 X 0.35 mm") -- "ml" y "mm" son literales distintos, sin
+# riesgo de falso positivo. Si el nombre no trae ningun tamaño (ej.
+# "CLAMP NO OPEN"), devuelve None -- no es un error, la mayoria de
+# productos no tiene esta info en el nombre.
+_PATRON_TAMANO_ML = re.compile(r"(\d+)\s*ml", re.IGNORECASE)
+
+
+def _extraer_tamano_ml(nombre):
+    """'PVC BOLSA 100mL IMPRESA S.SALINA' -> '100ml'. None si no matchea."""
+    if not nombre:
+        return None
+    m = _PATRON_TAMANO_ML.search(nombre)
+    return f"{m.group(1)}ml" if m else None
 
 
 def _construir_filtro(form):
@@ -450,7 +478,7 @@ def _consultar_cabeceras_rango(form):
     expandirla (ver `_detalle_crudo_orden`).
     """
     condicion, params, filtro = _construir_filtro_fechas(form)
-    sql = f"SELECT {CABECERA_COLUMNAS} FROM OP WHERE {condicion} ORDER BY FECHA_I DESC, OP DESC"
+    sql = f"SELECT {CABECERA_COLUMNAS_CONSUMO} FROM OP WHERE {condicion} ORDER BY FECHA_I DESC, OP DESC"
 
     conn = None
     try:
@@ -565,8 +593,39 @@ def _consultar_consumo_completo(form):
         ccf = cab.get("CCF") or 0
         cab_export = dict(cab)
         cab_export["TOTAL_COSTO"] = cmp_ + cmo + ccf
+        # Clase OP / Tamaño / CEN -- columnas nuevas del Excel (pedido
+        # explícito de negocio, ver PENDIENTES.md). CEN es CHAR(4) en OP,
+        # requiere .strip(); "Clase OP" son los 4 primeros caracteres del
+        # código de producto de la OP (mismo criterio de prefijo que ya usa
+        # el resto de la app, ej. PREFIJOS_PRODUCTO_VALIDOS).
+        cab_export["CLASE_OP"] = (str(cab.get("COD") or "")).strip()[:4] or None
+        cab_export["TAMANO"] = _extraer_tamano_ml(cab.get("NOM"))
+        cab_export["CEN"] = (str(cab.get("CEN") or "")).strip() or None
+        # "DES (Nota)" -- pedido explícito de negocio (ver PENDIENTES.md,
+        # caso real OP 466602): cuando algún ítem de detalle trae en su
+        # campo DES (Kardex; op1 no tiene DES, queda None) una nota REAL de
+        # desperdicio (patrón "DES X ...", MISMO criterio que
+        # `_es_fila_desperdicio` del módulo protegido -- no se duplica el
+        # regex), se sube esa nota a nivel de cabecera para el Excel. Los
+        # DES que son solo un número de referencia (ej. "50909") NO
+        # cuentan. Si hay más de una nota DISTINTA en la misma orden, se
+        # listan todas separadas por " | " (no se descarta información
+        # silenciosamente); si es la misma nota repetida (caso normal, un
+        # componente repartido en varias filas), sale una sola vez.
+        notas_des = []
+        for item in items:
+            des = item.get("DES")
+            if _es_fila_desperdicio(des):
+                des_limpio = str(des).strip()
+                if des_limpio not in notas_des:
+                    notas_des.append(des_limpio)
+        cab_export["DES_NOTA"] = " | ".join(notas_des) if notas_des else None
         fuente = "kardex" if op in ops_kardex else "op1"
         for item in items:
+            # "Clase Prod" -- los 4 primeros caracteres del código del ítem
+            # de detalle (el producto que se CONSUME, no el de la OP).
+            item = dict(item)
+            item["CLASE_PROD"] = (str(item.get("COD") or "")).strip()[:4] or None
             filas_export.append({"cabecera": cab_export, "fuente": fuente, "detalle": item})
 
     _anexar_consumo_teorico_lote(filas_export)
@@ -633,6 +692,41 @@ def _consumo_teorico_y_pct(lotes_teoricos, cant_master1, consumo_real):
     if consumo_teorico != 0:
         pct = round((consumo_real - consumo_teorico) / consumo_teorico * 100, 2)
     return round(consumo_teorico, 2), pct
+
+
+def _marcar_suma_producto(grupos):
+    """
+    Anotación visual (pedido explícito de negocio, ver PENDIENTES.md, caso
+    real OP 466602 / componente "2B02006350" repartido en 2 ítems: 11200 +
+    246 = 11446): un componente repetido dentro de la MISMA orden ya suma
+    su consumo real antes de comparar contra el teórico (ver
+    `_calcular_consumo_teorico`/`_anexar_consumo_teorico_lote`) -- correcto,
+    pero invisible: el % Excedente no se veía relacionado con ninguna suma
+    concreta en pantalla.
+
+    `grupos`: dict clave -> lista de (fila, valor_consumo_real) de las
+    filas de ESE componente (ya excluidas autorreferencia/código vacío,
+    mismas claves que ya arma cada llamador para `consumo_real_por_*`).
+    Para cada grupo de 2+ filas cuyo % Excedente SÍ se pudo calcular
+    (condición ya resuelta por el llamador: si se calculó, todas las filas
+    del grupo comparten el mismo valor no-None), marca la fila de MAYOR
+    consumo real con "SUMA_PRODUCTO_TOTAL" (suma de TODAS las filas del
+    grupo -- generalizado a N repeticiones, no solo 2) y
+    "SUMA_PRODUCTO_DESGLOSE" (lista de los valores individuales, de mayor a
+    menor, para el "(11200 + 246)" que se muestra en pantalla/Excel). Las
+    demás filas del grupo (y los grupos de 1 sola fila, o donde el cálculo
+    no se pudo hacer) quedan como estaban -- el llamador debe inicializar
+    ambas claves en None antes de llamar a esta función.
+    """
+    for pares in grupos.values():
+        if len(pares) < 2:
+            continue
+        if not any(f.get("PCT_EXCEDENTE") is not None for f, _ in pares):
+            continue
+        pares_ordenados = sorted(pares, key=lambda p: p[1], reverse=True)
+        fila_principal = pares_ordenados[0][0]
+        fila_principal["SUMA_PRODUCTO_TOTAL"] = sum(v for _, v in pares)
+        fila_principal["SUMA_PRODUCTO_DESGLOSE"] = [v for _, v in pares_ordenados]
 
 
 def _consultar_master_lote(cursor, cods):
@@ -730,6 +824,7 @@ def _anexar_consumo_teorico_lote(filas_export):
             conn.close()
 
     consumo_real_por_op_componente = {}
+    filas_por_op_componente = {}
     for registro in filas_export:
         cab = registro["cabecera"]
         op = cab["OP"]
@@ -739,10 +834,11 @@ def _anexar_consumo_teorico_lote(filas_export):
         if not cod_componente or cod_componente == cod_op:
             continue
         clave = (op, cod_componente)
+        valor = _consumo_real_fila(det, registro["fuente"])
         consumo_real_por_op_componente[clave] = (
-            consumo_real_por_op_componente.get(clave, 0.0)
-            + _consumo_real_fila(det, registro["fuente"])
+            consumo_real_por_op_componente.get(clave, 0.0) + valor
         )
+        filas_por_op_componente.setdefault(clave, []).append((registro, valor))
 
     lotes_teoricos_por_op = {}
     for registro in filas_export:
@@ -761,6 +857,8 @@ def _anexar_consumo_teorico_lote(filas_export):
 
         registro["CONSUMO_TEORICO"] = None
         registro["PCT_EXCEDENTE"] = None
+        registro["SUMA_PRODUCTO_TOTAL"] = None
+        registro["SUMA_PRODUCTO_DESGLOSE"] = None
 
         lotes_teoricos = lotes_teoricos_por_op[op]
         det = registro["detalle"]
@@ -779,6 +877,8 @@ def _anexar_consumo_teorico_lote(filas_export):
 
         registro["CONSUMO_TEORICO"], registro["PCT_EXCEDENTE"] = _consumo_teorico_y_pct(
             lotes_teoricos, m1["CANT"], consumo_real_total)
+
+    _marcar_suma_producto(filas_por_op_componente)
 
 
 def _calcular_consumo_teorico(cursor_emp001, cabecera, fuente, filas):
@@ -828,6 +928,13 @@ def _calcular_consumo_teorico(cursor_emp001, cabecera, fuente, filas):
     porque depende solo de lotes_teoricos y MASTER1 -- nunca de cuántas
     filas tenga el componente).
 
+    Además, cuando un componente SÍ se pudo calcular y aparece en 2+ filas,
+    la fila de mayor consumo real gana "SUMA_PRODUCTO_TOTAL"/
+    "SUMA_PRODUCTO_DESGLOSE" (ver `_marcar_suma_producto`) -- puramente
+    visual, para que la suma detrás del % Excedente se entienda de un
+    vistazo en pantalla (pedido explícito de negocio, caso real OP 466602 /
+    "2B02006350", ver PENDIENTES.md). No afecta el cálculo.
+
     Devuelve (lotes_teoricos, motivo) -- motivo solo se llena cuando
     lotes_teoricos es None (explica por que no se pudo calcular).
     """
@@ -850,18 +957,22 @@ def _calcular_consumo_teorico(cursor_emp001, cabecera, fuente, filas):
             lotes_teoricos = round(float(cante) / float(master["LMIN"]), 4)
 
     consumo_real_por_componente = {}
+    filas_por_componente = {}
     for fila in filas:
         cod_componente = str(fila.get("COD") or "").strip()
         if not cod_componente or cod_componente == cod_op:
             continue
+        valor = _consumo_real_fila(fila, fuente)
         consumo_real_por_componente[cod_componente] = (
-            consumo_real_por_componente.get(cod_componente, 0.0)
-            + _consumo_real_fila(fila, fuente)
+            consumo_real_por_componente.get(cod_componente, 0.0) + valor
         )
+        filas_por_componente.setdefault(cod_componente, []).append((fila, valor))
 
     for fila in filas:
         fila["CONSUMO_TEORICO"] = None
         fila["PCT_EXCEDENTE"] = None
+        fila["SUMA_PRODUCTO_TOTAL"] = None
+        fila["SUMA_PRODUCTO_DESGLOSE"] = None
 
         cod_componente = str(fila.get("COD") or "").strip()
         if not cod_componente or cod_componente == cod_op:
@@ -878,6 +989,8 @@ def _calcular_consumo_teorico(cursor_emp001, cabecera, fuente, filas):
 
         fila["CONSUMO_TEORICO"], fila["PCT_EXCEDENTE"] = _consumo_teorico_y_pct(
             lotes_teoricos, m1["CANT"], consumo_real_total)
+
+    _marcar_suma_producto(filas_por_componente)
 
     return lotes_teoricos, motivo
 
@@ -912,7 +1025,7 @@ def _detalle_crudo_orden(op):
         conn = get_factory_connection()
         cursor = conn.cursor()
         cabecera_filas = _fetch_dicts(
-            cursor, f"SELECT {CABECERA_COLUMNAS} FROM OP WHERE OP = ?", [op])
+            cursor, f"SELECT {CABECERA_COLUMNAS_CONSUMO} FROM OP WHERE OP = ?", [op])
         cabecera = cabecera_filas[0] if cabecera_filas else None
         cod = cabecera.get("COD") if cabecera else None
         fecha_t = cabecera.get("FECHA_T") if cabecera else None

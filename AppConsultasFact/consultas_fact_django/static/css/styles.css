@@ -375,6 +375,13 @@ input[type="date"]:focus, input[type="password"]:focus {
 .cabecera-grid.caja-cabecera { background: var(--superficie); border: 1px solid var(--borde); border-radius: var(--r-sm); margin: 0 0 4px; }
 .sec-label.sec-label-detalle { color: var(--texto-2); font-weight: 700; }
 
+/* Desglose de "Suma producto" (componente repartido en 2+ filas, ver
+   PENDIENTES.md) -- letra chica debajo del total en la celda "Cantidad",
+   color viene inline segun el signo del % Excedente (no es la escala
+   verde/amber/naranja de % de desperdicio, es un criterio propio: verde =
+   sin excedente, naranja = con excedente). */
+.suma-producto { display: block; font-size: 10px; font-weight: 600; margin-top: 1px; }
+
 /* =========================================================================
    CAMBIAR CONTRASEÑA (cambiar_password.html, vía base_auth.html) -- login.html
    ya NO usa estas clases (ver sección "LOGIN" más abajo, rediseño sobre

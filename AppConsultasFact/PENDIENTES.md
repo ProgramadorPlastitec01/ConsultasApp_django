@@ -1584,6 +1584,145 @@ así que se autoalojó esa versión real, no la 2.44.0 inexistente.
   prueba offline y algo no carga, revisar primero caché del navegador con
   los `<link>` viejos del CDN.
 
+### CEN + Clase OP/Prod + Tamaño en "Consumo de órdenes" — 16-sep-2026
+
+Rodrigo (tras pruebas de Ing. Rodrigo Peña) pidió 4 campos nuevos para el
+módulo "Consumo de órdenes": CEN (centro de costos) visible en pantalla y
+en el Excel, y 3 columnas nuevas solo para el Excel (Clase OP, Tamaño,
+Clase Prod). Antes de tocar nada se verificó con datos reales: `CEN`
+existe como `CHAR(4)` en `OP` (ej. `'F2  '`, `'I3  '`, requiere
+`.strip()`), y se revisaron ~40 nombres de producto reales para diseñar
+el extractor de "Tamaño" -- el formato NO es uniforme (`100mL`, `250 mL`
+con espacio, `2000ML` mayúscula, `100ML`), de ahí un regex
+case-insensitive con espacio opcional. Se confirmó que no hay falsos
+positivos con "mm" (milímetros, aparece en nombres de manga/lay flat).
+
+- **Riesgo evitado:** `CABECERA_COLUMNAS` (la consulta de cabecera) es
+  COMPARTIDA con `_consultar_ordenes` (Cálculo de desperdicio, módulo
+  protegido). Se creó `CABECERA_COLUMNAS_CONSUMO = CABECERA_COLUMNAS +
+  ", CEN"` -- una constante NUEVA y separada (mismo patrón que
+  `DETALLE_COLUMNAS_CON_NOMBRE` para el JOIN de MAESTRO) -- y
+  `CABECERA_COLUMNAS_EXPORT` ahora se construye sobre esta, no sobre la
+  original. `_consultar_ordenes` sigue usando `CABECERA_COLUMNAS` tal
+  cual, sin CEN -- confirmado por grep que es el único uso restante.
+- **CEN en pantalla:** `_consultar_cabeceras_rango` y `_detalle_crudo_orden`
+  (`ordenes/consultas.py`) ahora usan `CABECERA_COLUMNAS_CONSUMO`;
+  `_consumo_data_json` (`ordenes/presentacion.py`) agrega `"CEN"`
+  (stripped); `ordenes_consumo_resultado.html` agrega `CEN` a
+  `ETIQUETAS`/`CABECERA_ORDEN` -- se ve en el grid de cabecera al
+  expandir una orden (mismo lugar que "Componente"/"Nota"), NO se agregó
+  como columna de la tabla principal (mismo criterio que el resto de
+  campos de cabecera que no son OP/Código/Nombre/Cantidad/Fechas).
+- **4 columnas del Excel** (`_consultar_consumo_completo`/
+  `_generar_excel_consumo`): "Clase OP" (4 primeros caracteres de
+  `cab.COD`) inmediatamente antes de "Código"; "Tamaño"
+  (`_extraer_tamano_ml(cab.NOM)`) y "CEN" pegados después de "Nombre";
+  "Clase Prod" (4 primeros caracteres de `det.COD`, el producto que se
+  CONSUME) inmediatamente antes de "Código (Detalle)". El reporte pasó
+  de 26 a 30 columnas; se recalcularon `COL_FECHA_I`/`COL_FECHA_T`
+  (10/11) y `COL_PCT_EXCEDENTE` (30), y el arreglo de anchos.
+- **Validado con datos reales** (rango 25-31 ago 2026, 693 cabeceras,
+  4.245 filas de detalle): CEN sin vacíos en la muestra (ej. OP 466639 →
+  `'EM'`); ejemplo real OP 466639/COD `3C07007718`/NOM `"PP BOLSA 250mL
+  OSCARNET"` → Clase OP `"3C07"`, Tamaño `"250ml"` (extraído
+  correctamente), CEN `"EM"`; detalle COD `"6B020037_I"` → Clase Prod
+  `"6B02"` (confirma que el corte a 4 caracteres funciona igual con
+  códigos de detalle que traen sufijo). Excel verificado con openpyxl
+  (30 columnas, orden y posiciones exactas). CEN confirmado también por
+  HTTP real en el JSON embebido de la pantalla (`"CEN": "EM"`).
+  `check`/`smoke_test`/46 tests en verde.
+
+### "Suma producto" — visualizar el componente repartido en varias filas — 16-sep-2026
+
+Rodrigo Peña probó la orden real **OP 466602**: el componente
+`2B02006350` aparece en 2 ítems de detalle (11200 y 246), ya sumados
+correctamente para el % Excedente (2,2 % en ambas filas, fix del
+04-sep) -- pero visualmente no se entendía que ese 2,2 % viniera de esa
+suma. Pidió: en la fila del ítem de MAYOR cantidad, mostrar el TOTAL con
+el desglose de los sumandos en letra chica y color (pantalla); en Excel,
+una columna nueva "Suma producto" con el total solo en esa fila.
+
+- **Generalizado a N repeticiones** (confirmado con Rodrigo), no solo
+  pares: cualquier cantidad de filas de un mismo componente dentro de la
+  misma orden se suma en la de mayor cantidad, con el desglose completo.
+- **Alcance:** solo aplica a componentes que SÍ tienen % Excedente
+  calculado (mismas condiciones de siempre: no autorreferencia, con
+  MASTER1, con lotes_teóricos) -- confirmado con el propio ejemplo de
+  Rodrigo: `2C01006350` también se repite en esa OP pero es
+  autorreferencia (código de la propia OP), sigue sin "Suma producto" ni
+  % Excedente, sin cambios.
+- **Cambios (`ordenes/consultas.py`):** nueva función compartida
+  `_marcar_suma_producto(grupos)`, llamada desde `_calcular_consumo_teorico`
+  (pantalla, una orden) y `_anexar_consumo_teorico_lote` (Excel, en lote)
+  -- mismo patrón que ya usan para no duplicar la fórmula. Agrega
+  `SUMA_PRODUCTO_TOTAL`/`SUMA_PRODUCTO_DESGLOSE` (None si no aplica) a
+  cada fila/registro.
+- **Pantalla (`ordenes_consumo_resultado.html`):** `celdaDetalle` ahora
+  recibe la fila completa; cuando la columna es "Cantidad" y
+  `SUMA_PRODUCTO_TOTAL` no es null, muestra el total y, debajo, en 10px,
+  el desglose "(11200 + 246)" -- color naranja si `PCT_EXCEDENTE > 0`
+  (hubo excedente), verde si `<= 0`. Es un criterio propio, NO la escala
+  verde/amber/naranja de % de desperdicio (esa mide otra cosa, ver
+  CLAUDE.md) -- decisión de diseño ante la ambigüedad de "verde o
+  naranja" del pedido original, documentada aquí por si Rodrigo prefiere
+  otro criterio.
+- **Excel (`ordenes/exportacion.py`):** columna "Suma producto" nueva,
+  pegada justo después de "Cantidad (Detalle)" (antes de "Documento").
+  El reporte pasó de 30 a 31 columnas; `COL_PCT_EXCEDENTE` recalculado a
+  31 (`COL_FECHA_I`/`COL_FECHA_T` sin cambio, van antes de la inserción).
+- **Validado con el caso real exacto** (OP 466602, 9 filas de detalle):
+  fila principal (CANT=11200) → `SUMA_PRODUCTO_TOTAL=11446`,
+  `SUMA_PRODUCTO_DESGLOSE=[11200, 246]`; fila secundaria (CANT=246) →
+  sin total (None), igual que antes. Confirmado en las 2 rutas
+  (`_detalle_crudo_orden` y `_consultar_consumo_completo`/Excel, 31
+  columnas, posición exacta) y por HTTP real
+  (`/ordenes-consumo/ver/466602`, JSON con `SUMA_PRODUCTO_TOTAL: 11446.0`
+  en una sola de las 9 filas). `check`/`smoke_test`/46 tests en verde.
+- **No verificado visualmente en navegador** (sin herramienta de
+  automatización de navegador en esta sesión): el color/tamaño del
+  desglose se confirmó por HTML/CSS servido, no por captura real -- si
+  Rodrigo quiere otro color o tamaño, es un ajuste de una sola línea en
+  `celdaDetalle`/`.suma-producto` (`styles.css`).
+
+### "DES (Nota)" en el Excel de "Consumo de órdenes" — 16-sep-2026
+
+Rodrigo pidió una columna nueva en el Excel para el campo `DES` de
+Kardex, con un pedido escrito ambiguo (contradicción literal: "no se
+debe mostrar en la cabecera de la OP pero no en el detalle"). Antes de
+programar se confirmó por 3 preguntas puntuales: es el campo `DES` de
+Kardex (no NOTA), solo cuenta cuando trae una nota REAL tipo "DES X ..."
+(no un número de referencia como "50909", caso real OP 466602), y el
+único cambio es en Excel -- la pantalla queda exactamente igual.
+
+- **Reutilizado, no reinventado:** `_es_fila_desperdicio` (patrón `^DES\s*X`,
+  `calculo_desperdicio/kardex.py`) YA estaba importado en
+  `ordenes/consultas.py` (usado por el módulo protegido) -- se reutilizó
+  tal cual para detectar la nota real, sin duplicar el regex.
+- **Cambio (`_consultar_consumo_completo`):** por cada OP, se recorren
+  TODOS sus ítems de detalle buscando un `DES` que matchee el patrón; el
+  valor (o los valores, si hay más de una nota DISTINTA en la misma
+  orden -- caso no visto en la muestra real pero no se descarta
+  silenciosamente, se listan separados por " | ") se guarda en
+  `cab.DES_NOTA`, a nivel de CABECERA (se repite igual en cada fila de la
+  orden, mismo criterio que CEN/Clase OP/Tamaño). op1 no tiene campo
+  `DES` -- queda `None` automáticamente, sin caso especial.
+- **Excel (`_generar_excel_consumo`):** columna "DES (Nota)" nueva,
+  pegada justo después de "Cant. Entregada" (antes de "Cant. Merma") --
+  nombre deliberadamente distinto de la columna "DES" ya existente más
+  adelante (el DES crudo por ítem, sin cambios) para no confundirlas. El
+  reporte pasó de 31 a 32 columnas; `COL_FECHA_I`/`COL_FECHA_T`/
+  `COL_PCT_EXCEDENTE` recalculados (11/12/32).
+- **Pantalla: CERO cambios**, confirmado -- `_detalle_crudo_orden` (ruta
+  del acordeón en pantalla) no trae `DES_NOTA` en ninguna fila ni en la
+  cabecera; el DES crudo por ítem se sigue viendo exactamente igual que
+  antes en el detalle.
+- **Validado con el caso real exacto** (OP 466602, 9 filas): `DES_NOTA` =
+  `"DES X 246 UN X VARIOS"` (deduplicada, aunque 2 de las 9 filas traen
+  esa misma nota) en las 9 filas del Excel; el resto de filas con `DES`
+  = "50909" (referencia, no nota) correctamente NO cuentan para
+  `DES_NOTA`. Confirmado también con una orden op1 real → `DES_NOTA =
+  None`, sin romper nada. `check`/`smoke_test`/46 tests en verde.
+
 ---
 
 ## Roadmap heredado de CLAUDE.md (no relacionado con la migración en sí, pero vigente)

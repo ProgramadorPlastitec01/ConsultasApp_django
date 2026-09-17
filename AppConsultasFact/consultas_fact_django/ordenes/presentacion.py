@@ -516,6 +516,10 @@ def _consumo_data_json(cabeceras):
             "FECHA_I": _fecha_iso(fila.get("FECHA_I")),
             "FECHA_T": _fecha_iso(fila.get("FECHA_T")),
             "NOTA": fila.get("NOTA"),
+            # CEN (centro de costos, CHAR(4) en OP) -- pedido explícito de
+            # negocio, ver PENDIENTES.md. .strip() por el relleno fijo del
+            # CHAR; None si queda vacío tras el strip.
+            "CEN": (str(fila.get("CEN") or "")).strip() or None,
         }
         for fila in cabeceras
     ]
