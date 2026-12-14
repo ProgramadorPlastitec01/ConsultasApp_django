@@ -71,10 +71,17 @@ DETALLE_COLUMNAS_CON_NOMBRE = (
     "o.OP, o.COD, o.CANT, o.CMP, o.DOC, o.LOTE, o.CANT1, o.VENCE, "
     "MAESTRO.NOM AS NOMBRE_COMPONENTE"
 )
-KARDEX_COLUMNAS_CON_NOMBRE = (
-    "k.OP_OC, k.COD, k.CANT, k.VMP, k.DOC, k.LOTE, k.DES, "
-    "MAESTRO.NOM AS NOMBRE_COMPONENTE"
-)
+# Fuente del detalle de "Consumo de ordenes" para las ordenes farmaceuticas
+# (2B/2C). El detalle sale de op1 (igual que el ERP) y NO de Kardex -- Kardex
+# trae un renglon por MOVIMIENTO de bodega (salida, devolucion "ENT...",
+# salida nueva), y sumarlos daba consumos x2/x3 frente al ERP (casos reales:
+# OP 473625 `6A040109_E` 64+64; OP 474992 `2A04008592` 7.041 vs 2.347).
+# Se distingue de "op1" a proposito: en farma `CANT1` NO es confiable (nov-
+# 2026: 935 filas con CANT1 distinto de CANT y 3.223 con CANT1=0 y CANT>0),
+# el ERP muestra `CANT` -- ver `_consumo_real_fila`. Para la UI/Excel es
+# simplemente "op1".
+FUENTE_OP1_FARMA = "op1_farma"
+
 MASTER_COLUMNAS = "COD, MODELO, NOM, LMIN"
 MASTER1_COLUMNAS = "CODP, COD, CANT"
 
@@ -512,7 +519,7 @@ def _consultar_consumo_completo(form):
 
     El detalle (op1/Kardex) ya viene con "NOMBRE_COMPONENTE" -- JOIN contra
     MAESTRO (catálogo de productos, MISMA base Factory/EMP001_INV, ver
-    `DETALLE_COLUMNAS_CON_NOMBRE`/`KARDEX_COLUMNAS_CON_NOMBRE`) por el
+    `DETALLE_COLUMNAS_CON_NOMBRE`) por el
     código del ítem. Se decidió por JOIN y no por MASTER1.DESCRIP
     (EMP001_PROD, comparación teórica) porque ese campo viene vacío para la
     mayoría de códigos reales -- confirmado con evidencia real (ver
@@ -542,40 +549,48 @@ def _consultar_consumo_completo(form):
         cod_por_op = {f["OP"]: f.get("COD") for f in cabecera_filas}
         fecha_t_por_op = {f["OP"]: f.get("FECHA_T") for f in cabecera_filas}
 
-        ops_kardex = {op for op in ops if _regla_desperdicio(cod_por_op.get(op)) is _regla_farmaceutica}
-        ops_op1 = [op for op in ops if op not in ops_kardex]
+        # Las ordenes farmaceuticas (2B/2C) ya NO leen su detalle de Kardex
+        # (ver `_detalle_crudo_orden`): el detalle sale de op1 para TODAS.
+        # Kardex solo se sigue consultando para "DES (Nota)" (abajo).
+        ops_farma = {op for op in ops if _regla_desperdicio(cod_por_op.get(op)) is _regla_farmaceutica}
 
         detalle_por_op = {}
 
         filas_op1 = _fetch_por_ops_en_lotes(
-            cursor, ops_op1,
+            cursor, ops,
             lambda marcadores: (
                 f"SELECT {DETALLE_COLUMNAS_CON_NOMBRE} FROM op1 o "
-                f"LEFT JOIN MAESTRO ON MAESTRO.COD = o.COD WHERE o.OP IN ({marcadores})"
+                f"LEFT JOIN MAESTRO ON MAESTRO.COD = o.COD WHERE o.OP IN ({marcadores}) "
+                f"ORDER BY o.Id"
             ),
         )
         for f in filas_op1:
             detalle_por_op.setdefault(f["OP"], []).append(f)
 
+        # "DES (Nota)" (cabecera del Excel) sigue saliendo del campo DES de
+        # Kardex -- op1 no tiene DES --, asi que para las ordenes farma se
+        # consulta Kardex SOLO por (OP_OC, DES), una tabla por FECHA_T como
+        # siempre (Kardex/KardexA/Kardexhi, ver `_tabla_kardex_por_fecha`).
+        # Ya NO alimenta el detalle ni ninguna cantidad.
         ops_por_tabla = {}
-        for op in ops_kardex:
+        for op in ops_farma:
             tabla = _tabla_kardex_por_fecha(fecha_t_por_op.get(op))
             if tabla is None:
                 continue
             ops_por_tabla.setdefault(tabla, []).append(op)
 
+        des_por_op = {}
         for tabla, ops_tabla in ops_por_tabla.items():
             if tabla not in KARDEX_TABLAS_VALIDAS:
                 raise ValueError(f"Tabla Kardex no válida: {tabla!r}")
             filas_tabla = _fetch_por_ops_en_lotes(
                 cursor, ops_tabla,
                 lambda marcadores, _tabla=tabla: (
-                    f"SELECT {KARDEX_COLUMNAS_CON_NOMBRE} FROM {_tabla} k "
-                    f"LEFT JOIN MAESTRO ON MAESTRO.COD = k.COD WHERE k.OP_OC IN ({marcadores})"
+                    f"SELECT k.OP_OC, k.DES FROM {_tabla} k WHERE k.OP_OC IN ({marcadores})"
                 ),
             )
             for f in filas_tabla:
-                detalle_por_op.setdefault(f["OP_OC"], []).append(f)
+                des_por_op.setdefault(f["OP_OC"], []).append(f.get("DES"))
 
         cursor.close()
     finally:
@@ -613,14 +628,13 @@ def _consultar_consumo_completo(form):
         # silenciosamente); si es la misma nota repetida (caso normal, un
         # componente repartido en varias filas), sale una sola vez.
         notas_des = []
-        for item in items:
-            des = item.get("DES")
+        for des in des_por_op.get(op, []):
             if _es_fila_desperdicio(des):
                 des_limpio = str(des).strip()
                 if des_limpio not in notas_des:
                     notas_des.append(des_limpio)
         cab_export["DES_NOTA"] = " | ".join(notas_des) if notas_des else None
-        fuente = "kardex" if op in ops_kardex else "op1"
+        fuente = FUENTE_OP1_FARMA if op in ops_farma else "op1"
         for item in items:
             # "Clase Prod" -- los 4 primeros caracteres del código del ítem
             # de detalle (el producto que se CONSUME, no el de la OP).
@@ -629,8 +643,46 @@ def _consultar_consumo_completo(form):
             filas_export.append({"cabecera": cab_export, "fuente": fuente, "detalle": item})
 
     _anexar_consumo_teorico_lote(filas_export)
+    _completar_suma_producto_unicos(filas_export)
 
+    # NO se consolidan filas: op1 ya trae UNA fila por (OP, codigo, lote) --
+    # verificado con datos reales (nov-2026, 9.664 filas de op1: 0 grupos
+    # repetidos) --, exactamente lo que muestra el ERP. Colapsar por codigo
+    # fusionaria lotes que el ERP muestra separados.
     return filas_export, filtro
+
+
+def _completar_suma_producto_unicos(filas_export):
+    """
+    Columna "Suma producto" del Excel de "Consumo de ordenes" -- pedido
+    explicito de negocio (13-dic-2026, "por temas de analisis"): los
+    componentes que NO se repiten dentro de su OP (un solo codigo, un solo
+    lote) tambien muestran su cantidad en "Suma producto".
+
+    La regla de los que SI se repiten NO cambia (`_marcar_suma_producto`):
+    el total va en la fila de MAYOR consumo y las demas del grupo quedan
+    vacias. Aqui solo se llenan los grupos de EXACTAMENTE 1 fila, con el
+    mismo "consumo real" que usa todo el modulo (`_consumo_real_fila`).
+
+    Mismas exclusiones que el calculo del consumo teorico: se omite el
+    codigo vacio y la fila cuyo codigo es el del producto de la propia OP
+    (no es un componente consumido). Solo afecta al Excel: esta funcion se
+    llama unicamente desde `_consultar_consumo_completo`; la pantalla
+    (`_detalle_crudo_orden`) no cambia.
+    """
+    grupos = {}
+    for registro in filas_export:
+        cod_op = str(registro["cabecera"].get("COD") or "").strip()
+        cod = str(registro["detalle"].get("COD") or "").strip()
+        if not cod or cod == cod_op:
+            continue
+        grupos.setdefault((registro["cabecera"]["OP"], cod), []).append(registro)
+
+    for registros in grupos.values():
+        if len(registros) == 1:
+            unico = registros[0]
+            unico["SUMA_PRODUCTO_TOTAL"] = _consumo_real_fila(
+                unico["detalle"], unico["fuente"])
 
 
 def _consultar_master(cursor, cod):
@@ -664,7 +716,9 @@ def _consumo_real_fila(fila, fuente):
     criterio de "consumo real" que ya usa el calculo de desperdicio en cada
     tabla: op1 usa CANT1 con fallback a CANT por fila (ver
     `_sumar_cant1_2a`); Kardex no tiene CANT1, usa CANT directo (ver
-    glosario en CLAUDE.md).
+    glosario en CLAUDE.md). `FUENTE_OP1_FARMA` (op1 de una orden 2B/2C) tambien
+    usa CANT directo -- es lo que muestra el ERP; CANT1 no es confiable en
+    farma (ver esa constante). Cae en la rama final, igual que Kardex.
     """
     if fuente == "op1":
         cant1 = fila.get("CANT1")
@@ -903,7 +957,7 @@ def _calcular_consumo_teorico(cursor_emp001, cabecera, fuente, filas):
 
     El NOMBRE del componente ya NO sale de aquí -- viene directo en `filas`
     como "NOMBRE_COMPONENTE" (JOIN contra MAESTRO al consultar el detalle,
-    ver `DETALLE_COLUMNAS_CON_NOMBRE`/`KARDEX_COLUMNAS_CON_NOMBRE`), así que
+    ver `DETALLE_COLUMNAS_CON_NOMBRE`), así que
     no depende para nada de esta función ni de sus exclusiones -- se
     descartó MASTER1.DESCRIP como fuente del nombre porque viene vacío
     para la mayoría de códigos reales (confirmado con evidencia real, ver
@@ -1028,34 +1082,21 @@ def _detalle_crudo_orden(op):
             cursor, f"SELECT {CABECERA_COLUMNAS_CONSUMO} FROM OP WHERE OP = ?", [op])
         cabecera = cabecera_filas[0] if cabecera_filas else None
         cod = cabecera.get("COD") if cabecera else None
-        fecha_t = cabecera.get("FECHA_T") if cabecera else None
 
-        if _regla_desperdicio(cod) is _regla_farmaceutica:
-            tabla = _tabla_kardex_por_fecha(fecha_t)
-            if tabla:
-                if tabla not in KARDEX_TABLAS_VALIDAS:
-                    raise ValueError(f"Tabla Kardex no válida: {tabla!r}")
-                filas = _fetch_dicts(
-                    cursor,
-                    f"SELECT {KARDEX_COLUMNAS_CON_NOMBRE} FROM {tabla} k "
-                    f"LEFT JOIN MAESTRO ON MAESTRO.COD = k.COD WHERE k.OP_OC = ?",
-                    [op])
-            else:
-                filas = []
-            resultado = {
-                "op": op, "cabecera": cabecera, "fuente": "kardex",
-                "tabla_kardex": tabla, "filas": filas,
-            }
-        else:
-            filas = _fetch_dicts(
-                cursor,
-                f"SELECT {DETALLE_COLUMNAS_CON_NOMBRE} FROM op1 o "
-                f"LEFT JOIN MAESTRO ON MAESTRO.COD = o.COD WHERE o.OP = ?",
-                [op])
-            resultado = {
-                "op": op, "cabecera": cabecera, "fuente": "op1",
-                "tabla_kardex": None, "filas": filas,
-            }
+        # TODAS las ordenes (incluidas 2B/2C) leen op1, igual que el ERP.
+        # Solo cambia la regla de "consumo real" en farma (ver
+        # `FUENTE_OP1_FARMA`).
+        filas = _fetch_dicts(
+            cursor,
+            f"SELECT {DETALLE_COLUMNAS_CON_NOMBRE} FROM op1 o "
+            f"LEFT JOIN MAESTRO ON MAESTRO.COD = o.COD WHERE o.OP = ? ORDER BY o.Id",
+            [op])
+        es_farma = _regla_desperdicio(cod) is _regla_farmaceutica
+        resultado = {
+            "op": op, "cabecera": cabecera,
+            "fuente": FUENTE_OP1_FARMA if es_farma else "op1",
+            "tabla_kardex": None, "filas": filas,
+        }
         cursor.close()
     finally:
         if conn is not None:

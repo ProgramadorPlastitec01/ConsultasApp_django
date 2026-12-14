@@ -4,7 +4,7 @@
 
 {% block breadcrumb %}Consumo de órdenes / <b>Filtro de consulta</b>{% endblock %}
 {% block page_title %}Consumo de órdenes{% endblock %}
-{% block page_desc %}<p>Lista cualquier orden de producción por rango de fechas, con su detalle real (op1 o Kardex) sin calcular desperdicio.</p>{% endblock %}
+{% block page_desc %}<p>Lista cualquier orden de producción por rango de fechas, con su detalle real (op1, igual que el ERP) sin calcular desperdicio.</p>{% endblock %}
 
 {% block content %}
 <form id="filtro-form" method="POST" action="{{ url_for('ordenes_consumo_consultar') }}">

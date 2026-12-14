@@ -49,7 +49,7 @@
     <input type="text" id="buscar-consumo" placeholder="Buscar por OP, código o nombre…" autocomplete="off">
 </div>
 
-{% call ui.card('Órdenes en el rango', 'Clic en una fila para ver su detalle real (op1 o Kardex), sin cálculo de desperdicio', pad='0') %}
+{% call ui.card('Órdenes en el rango', 'Clic en una fila para ver su detalle real (op1, igual que el ERP), sin cálculo de desperdicio', pad='0') %}
     <div class="tabla-wrap">
         <table class="acordeon">
             <thead><tr>
@@ -145,7 +145,7 @@
             + '<tr class="acc-detail" hidden><td colspan="6"><div class="acc-inner">'
             + '<div class="sec-label">Cabecera</div>'
             + '<div class="cabecera-grid caja-cabecera">' + cabItems + '</div>'
-            + '<div class="sec-label sec-label-detalle">Detalle real (op1 / Kardex, sin condiciones)</div>'
+            + '<div class="sec-label sec-label-detalle">Detalle real (op1, sin condiciones)</div>'
             + '<div class="detalle-crudo" data-cargado="0"><p class="muted">Cargando…</p></div>'
             + '</div></td></tr>';
     }
@@ -277,7 +277,7 @@
     // SQL). Documento/Componente/Vencimiento ocultas en AMBAS fuentes, para
     // ahorrar espacio y dejar ver mejor las columnas nuevas de consumo
     // teorico (op1 es la unica fuente donde CMP/VENCE existen realmente).
-    const COLUMNAS_OCULTAS = { kardex: ['DOC', 'CMP', 'VENCE'], op1: ['DOC', 'CMP', 'VENCE'] };
+    const COLUMNAS_OCULTAS = { op1: ['DOC', 'CMP', 'VENCE'], op1_farma: ['DOC', 'CMP', 'VENCE'] };
 
     // Orden EXPLICITO de columnas del detalle -- no se deriva de
     // Object.keys() para poder garantizar que "Descripción del código"

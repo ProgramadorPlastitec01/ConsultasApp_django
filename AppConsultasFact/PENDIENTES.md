@@ -1723,6 +1723,162 @@ Kardex (no NOTA), solo cuenta cuando trae una nota REAL tipo "DES X ..."
   `DES_NOTA`. Confirmado también con una orden op1 real → `DES_NOTA =
   None`, sin romper nada. `check`/`smoke_test`/46 tests en verde.
 
+### Consolidación de componentes repetidos en el Excel — 07-oct-2026
+
+Reporte de usuario: en el Excel de "Consumo de órdenes" aparecen filas que
+se perciben como duplicadas cuando una OP consume el mismo componente
+"cambiando algunas cosas". Pedido: dejar **una sola fila con el dato
+consumido y una sola con el dato de MASTER**. Se pidió analizar antes de
+ejecutar.
+
+**Diagnóstico (solo lectura, rango real 25-ago a 30-sep-2026, 24.376 filas):**
+
+- **Descartado que fuera un bug del `LEFT JOIN MAESTRO`** (sospecha
+  inicial, por el cambio del 04-sep): `MAESTRO.COD` **es único**
+  (10.144 filas / 10.144 códigos) y la prueba empírica sobre 400 órdenes
+  dio **exactamente las mismas 2.405 filas con y sin el JOIN**. El JOIN no
+  multiplica nada.
+- **Los duplicados son del DATO REAL de Factory**, de dos tipos:
+  - **(a) mismo componente en varios lotes/movimientos** — 170 de 286
+    grupos en la muestra de `op1`. Ej. OP 466016 / `2B05007480`: 37.882
+    (lote 7480-36H23) + 282.118 (lote 7480-36H24). Ambas son consumo real.
+  - **(b) fila "fantasma"**: `CANT=0`, `CANT1=0`, sin `LOTE`, `DOC` =
+    número de la propia OP — 116 de 286 en `op1`, pero **solo 13 de las
+    24.376 filas del Excel** (la mayoría de esas órdenes son 2B/2C y su
+    detalle sale de Kardex, no de `op1`).
+- **Peso del problema:** 24.376 filas → **20.501 pares (OP, componente)
+  únicos** = **3.875 filas de más (15,9 %)**, 3.286 componentes repetidos.
+- **Costo de consolidar (medido):** entre filas del mismo componente,
+  `VMP` difiere en el 78 % de los grupos, `DOC` en el 66 %, `DES` en el
+  64 %, `LOTE` en el 29 %, `CMP`/`CANT1`/`VENCE` en 298/273/62. Consolidar
+  **pierde ese detalle a propósito**.
+
+**Decisiones confirmadas con el usuario antes de implementar:**
+1. Sobrevive la fila de **mayor consumo real**; los campos que difieren se
+   conservan **los de esa fila** (se descartó concatenarlos o vaciarlos).
+2. **Solo el Excel.** La pantalla (acordeón, `_detalle_crudo_orden`) sigue
+   mostrando el detalle crudo tal cual, útil para auditar.
+3. El hallazgo de `MASTER1` ambiguo (abajo) se deja **documentado**, sin
+   tocar el cálculo.
+
+**Cambio:** `_consolidar_componentes_repetidos(filas_export)`, nueva en
+`ordenes/consultas.py`, llamada al final de `_consultar_consumo_completo`
+**después** de `_anexar_consumo_teorico_lote` — el % Excedente ya se
+calculaba sobre la SUMA del componente (fix del 04-sep), así que
+consolidar no cambia ningún número, solo colapsa filas que ya compartían
+el mismo resultado. "DES (Nota)" también queda resuelto antes, recorriendo
+todos los ítems. "Cantidad (Detalle)" pasa a ser la suma del consumo real
+del grupo (mismo `_consumo_real_fila` de siempre); "Cantidad 1" se suma
+aparte. Preserva el orden original. `ordenes/exportacion.py` **no se tocó**.
+
+**Validado con datos reales:**
+- Rango completo: **20.517 filas, 0 componentes repetidos**, filas == pares
+  únicos.
+- OP 469818 / `2B11007480` (220.000 + 120.000): queda **1 fila con 340.000**,
+  lote `7480-36I28` (el de la fila mayor), Consumo teórico 340.000, 0 %.
+- OP 466602 / `2B02006350` (caso del reporte anterior, 11.200 + 246): queda
+  **1 fila con 11.446**, % Excedente **sigue en 2,2**.
+- Regresión OP 466143 / `2B02007609`: **19 lotes teóricos / 6,22 %**, sin
+  cambio.
+- **Pantalla sin tocar**, confirmado: `_detalle_crudo_orden(466602)` y
+  `(469818)` siguen devolviendo las 2 filas de cada componente.
+- Excel real: 32 columnas, 20.517 filas. `check`/`smoke_test`/46 tests en
+  verde.
+
+**Efecto colateral a decidir:** con la consolidación, "Cantidad (Detalle)"
+y **"Suma producto" muestran ahora el MISMO valor** en las filas que antes
+estaban repartidas (ej. 340.000 en ambas) — esa columna quedó redundante.
+Opciones: quitarla, o convertirla en el desglose (`"220000 + 120000"`,
+como se ve en pantalla). **Pendiente de decisión del usuario**, no se tocó
+porque fue un pedido explícito suyo del 16-sep.
+
+### CORRECCIÓN — "Consumo de órdenes" lee `op1` también en 2B/2C (13-dic-2026)
+
+**Reemplaza** el criterio de la consolidación de arriba (la función
+`_consolidar_componentes_repetidos` se **eliminó**, nunca llegó a commit).
+
+**Reporte de usuario:** la OP 473625 mostraba `6A040109_E` dos veces (64 +
+64) y el ERP una sola (128). Revisando la OP 474992 contra capturas del ERP
+aparecieron consumos hasta ×3 (`2A04008592`: 7.041 en la app vs 2.347 en el
+ERP; `% Excedente` 253,6 % vs 17,87 % real).
+
+**Causa (verificada con datos reales):** para 2B/2C el módulo leía Kardex, que
+trae **un renglón por movimiento de bodega**: salida (`SAL…`), devolución
+(`ENT…`, tipos 5035/9208/9217) y salida nueva. Se sumaban las tres como
+consumo. El ERP muestra `op1` (neto, una fila por código + lote).
+
+**Decisión (usuario):** el detalle de "Consumo de órdenes" (pantalla y Excel)
+sale de `op1` para **todas** las órdenes, igual que el ERP.
+
+**Evidencia que sustenta el diseño (nov-2026):**
+- `op1` no tiene ningún grupo (OP, código, lote) repetido (0 en 9.664
+  filas) → **no se consolida nada**; colapsar por código fusionaría lotes que
+  el ERP muestra separados.
+- En farma `CANT1` no es confiable (935 filas con `CANT1`≠`CANT`; 3.223 con
+  `CANT1`=0 y `CANT`>0) y el ERP muestra `CANT` → nueva fuente
+  `FUENTE_OP1_FARMA` (`"op1_farma"`): detalle de `op1`, consumo real =
+  `CANT` directo. Órdenes no farma: sin cambio (`CANT1` con fallback a `CANT`).
+- Comparación `op1` vs Kardex neto (restando `ENT…`) por (código, lote): 496
+  de 496 pares coinciden. Solo en `op1`: 195 filas, todas con cantidad 0 (el
+  ERP también las lista). Solo en Kardex: el producto terminado de la OP (no
+  es consumo) y 4 con neto 0.
+
+**Qué cambió:** `ordenes/consultas.py` (`_consultar_consumo_completo`,
+`_detalle_crudo_orden`, `FUENTE_OP1_FARMA`), plantilla
+`ordenes_consumo_resultado.html` (columnas ocultas para `op1_farma` y textos).
+Kardex se sigue consultando **solo** para "DES (Nota)" del Excel (op1 no tiene
+DES). Se pierden, para 2B/2C en este módulo, las columnas VMP y DES por ítem.
+El cálculo de desperdicio (`_consultar_ordenes`, motor, Kardex farma) **no se
+tocó**.
+
+**Validado contra Factory real:** OP 473625 → una fila de 128; OP 474992 →
+las 14 filas coinciden con las capturas del ERP (354 de `6B020036_I`, 200 y
+2.147 de `2A04008592`, filas en 0 de `M1242`/`M1270`); 40 órdenes 2A
+idénticas a HEAD; Excel 25–30-nov: `DES (Nota)` idéntico (147 vs 147), 0
+órdenes perdidas, 10 que antes se omitían ahora aparecen; componentes con
+`% Excedente` >300 %: 41 → 19, >100 %: 231 → 168. 46 tests en verde.
+
+**Observación pendiente (no se tocó):** en farma algunos componentes de
+empaque (ej. `6A040109_E`, `6A040110_E`) muestran `CANT` = 2 × `CANT1` y por
+eso un `% Excedente` de 100 % exacto contra MASTER1. Puede ser un tema de
+unidad/factor en MASTER1 o del teórico; se deja para revisar aparte.
+
+**Ajuste posterior (13-dic-2026) — "Suma producto" también para los no
+repetidos (solo Excel):** por pedido de negocio ("por temas de análisis"), los
+componentes que aparecen una sola vez en la OP también llevan su cantidad en
+"Suma producto" (`_completar_suma_producto_unicos`, llamada solo desde
+`_consultar_consumo_completo`; la pantalla no cambia). Los repetidos conservan
+la regla: total en la fila de mayor cantidad, el resto vacío. Se excluyen el
+código vacío y la fila del propio producto de la OP. Validado (Excel 25–30-nov,
+2.867 filas): 2.275 únicos con valor correcto, 280 repetidos sin cambio, nada
+más cambió. Quedan 3 grupos repetidos sin total porque su % Excedente no se
+pudo calcular (regla original de `_marcar_suma_producto`).
+
+### PENDIENTE — `MASTER1` con `CANT` ambiguo para el mismo par (hallazgo 07-oct-2026)
+
+Encontrado al revisar la parte de "una sola fila con el dato de MASTER".
+**No es una regresión: es un problema preexistente que nadie había visto.**
+
+- `MASTER1` tiene **7.114 pares (CODP, COD) repetidos**; de esos, **2.378
+  traen un `CANT` DISTINTO entre sí** (los otros 4.736 repiten el mismo
+  valor, inofensivo).
+- Hoy `_consultar_master1_lote`/`_consultar_master1` se quedan con **la
+  primera fila que devuelva SQL Server, SIN `ORDER BY`** → **el valor
+  elegido no es determinista**: el mismo reporte puede dar "Consumo
+  teórico" y "% Excedente" distintos entre dos ejecuciones.
+- **311 de esos pares ambiguos SE USAN** en el rango 25-ago a 30-sep.
+  Ejemplos reales:
+  - `2C01007347` / `2A04003600` → `CANT` puede ser **13,5 o 20,0** (26 filas)
+  - `2A08015981` / `M1106` → **7 valores**, de 35,19 a 41,99 (32 filas)
+  - `2D01011962` / `M810` → 0,032 o 0,048 (23 filas)
+
+**Decisión del usuario:** dejarlo documentado por ahora y **consultar con
+Producción cuál es el `CANT` correcto** antes de tocar el cálculo. No se
+modificó nada. Cuando se retome, las opciones son: (a) fijar un `ORDER BY`
+explícito para que al menos sea reproducible —sin resolver cuál es el valor
+correcto—, (b) un criterio de negocio (el mayor, el más reciente, …), o
+(c) marcar esas filas como ambiguas en el reporte.
+
 ---
 
 ## Roadmap heredado de CLAUDE.md (no relacionado con la migración en sí, pero vigente)

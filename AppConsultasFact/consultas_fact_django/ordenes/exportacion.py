@@ -140,7 +140,11 @@ def _generar_excel_consumo(filas_export):
     Excedente (ya calculado sobre esa suma) se entienda visualmente sin
     tener que buscar las otras filas del mismo código (caso real OP
     466602 / "2B02006350": 11200 + 246 = 11446). Va pegada a "Cantidad
-    (Detalle)".
+    (Detalle)". Los componentes que NO se repiten en la OP tambien llevan
+    su cantidad en esta columna (pedido de negocio 13-dic-2026, "por temas
+    de analisis" -- ver `_completar_suma_producto_unicos`); en los repetidos
+    la regla de arriba no cambia (total en la fila de mayor cantidad, el
+    resto vacio).
 
     "DES (Nota)" (`cab.DES_NOTA`, calculado en `_consultar_consumo_completo`
     con `_es_fila_desperdicio`, MISMO patrón "DES X ..." que el módulo
