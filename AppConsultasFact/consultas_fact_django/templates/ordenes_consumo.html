@@ -4,12 +4,12 @@
 
 {% block breadcrumb %}Consumo de órdenes / <b>Filtro de consulta</b>{% endblock %}
 {% block page_title %}Consumo de órdenes{% endblock %}
-{% block page_desc %}<p>Lista cualquier orden de producción por rango de fechas, con su detalle real (op1, igual que el ERP) sin calcular desperdicio.</p>{% endblock %}
+{% block page_desc %}<p>Compara, por rango de fechas, lo que se consumió en cada orden (op1, igual que el ERP) contra el teórico de MASTER, con el % de exceso por componente y por producto.</p>{% endblock %}
 
 {% block content %}
 <form id="filtro-form" method="POST" action="{{ url_for('ordenes_consumo_consultar') }}">
     {{ csrf_input }}
-    {% call ui.card('Rango de fechas', 'Se listan TODAS las órdenes de Factory en el rango, sin filtrar por producto') %}
+    {% call ui.card('Rango de fechas', 'Se revisan TODAS las órdenes con fecha de inicio en el rango, sin filtrar por producto. Máximo 62 días por consulta en pantalla (el Excel admite más).') %}
         <div class="form-grid">
             {{ ui.field('Fecha desde', 'fecha_desde', tipo='date', required=true, autofocus=true) }}
             {{ ui.field('Fecha hasta', 'fecha_hasta', tipo='date', required=true) }}
@@ -24,7 +24,7 @@
     <div class="overlay-card">
         <div class="spinner"></div>
         <div class="titulo">Consultando…</div>
-        <div class="sub">Estamos trayendo las órdenes del rango. Esto puede tardar unos segundos.</div>
+        <div class="sub">Estamos trayendo el consumo y el teórico de todas las órdenes del rango. Un mes tarda unos 10 segundos.</div>
     </div>
 </div>
 {% endblock %}

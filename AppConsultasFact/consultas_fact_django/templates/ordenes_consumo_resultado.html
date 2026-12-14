@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% import "macros.html" as ui %}
-{% block title %}Consumo de órdenes — Resultado{% endblock %}
+{% block title %}Consumo de órdenes — Comparativo{% endblock %}
 
-{% block breadcrumb %}Consumo de órdenes / <b>Resultado</b>{% endblock %}
+{% block breadcrumb %}Consumo de órdenes / <b>Comparativo</b>{% endblock %}
 {% block topbar_acts %}
     {{ ui.btn('Nueva consulta', href=url_for('ordenes_consumo'), variante='ghost', ico='filtro') }}
     {% if not error and ordenes|length > 0 %}
@@ -23,12 +23,13 @@
     {% endif %}
 {% endblock %}
 
-{% block page_title %}Resultado{% endblock %}
+{% block page_title %}Comparativo de consumo{% endblock %}
 {% block page_desc %}
     {% if filtro %}
     <p>
         {{ filtro.fecha_desde }} a {{ filtro.fecha_hasta }}
-        {% if not error %} · {{ ordenes|length }} orden(es) encontrada(s) en total{% endif %}
+        {% if not error %} · {{ ordenes|length }} orden(es) con consumo registrado{% endif %}
+        · consumo real (op1, igual que el ERP) contra el teórico de MASTER
     </p>
     {% endif %}
 {% endblock %}
@@ -39,172 +40,407 @@
 {% elif ordenes|length == 0 %}
     {% call ui.card() %}
         {{ ui.empty_state('Sin resultados',
-            'No se encontraron órdenes en ese rango de fechas. Ajusta las fechas e intenta de nuevo.',
+            'No hay órdenes con consumo registrado en ese rango de fechas (el filtro es por fecha de inicio). Ajusta las fechas e intenta de nuevo.',
             'inbox') }}
     {% endcall %}
 {% else %}
 
-<div class="buscador">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
-    <input type="text" id="buscar-consumo" placeholder="Buscar por OP, código o nombre…" autocomplete="off">
+<div class="kpis kpis-cmp">
+    {% call ui.kpi('Órdenes', '—', id='kpi-ordenes') %}<span id="kpi-ordenes-sub"></span>{% endcall %}
+    {% call ui.kpi('Componentes', '—', id='kpi-comps') %}<span id="kpi-comps-sub"></span>{% endcall %}
+    {% call ui.kpi('Se pasan del teórico', '—', id='kpi-pasa') %}<span id="kpi-pasa-sub"></span>{% endcall %}
+    {% call ui.kpi('Sin teórico', '—', id='kpi-sin') %}<span id="kpi-sin-sub"></span>{% endcall %}
 </div>
 
-{% call ui.card('Órdenes en el rango', 'Clic en una fila para ver su detalle real (op1, igual que el ERP), sin cálculo de desperdicio', pad='0') %}
-    <div class="tabla-wrap">
-        <table class="acordeon">
-            <thead><tr>
-                <th>OP</th><th>{{ 'COD'|label }}</th><th>{{ 'NOM'|label }}</th>
-                <th class="num">{{ 'CANTE'|label }}</th><th>{{ 'FECHA_I'|label }}</th><th>{{ 'FECHA_T'|label }}</th>
-            </tr></thead>
-            <tbody id="tbody-consumo"></tbody>
-        </table>
+<div class="tabs" id="tabs-vista">
+    <div class="tab active" data-vista="ordenes">Por orden</div>
+    <div class="tab" data-vista="productos">Por producto</div>
+</div>
+
+<div class="cmp-barra">
+    <div class="buscador">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+        <input type="text" id="buscar" placeholder="Buscar por OP, producto, código o nombre del componente…" autocomplete="off">
     </div>
-    <div class="paginacion" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; padding:14px 17px; border-top:1px solid var(--borde);">
+    <div class="cmp-grupo" id="grupo-nivel">
+        <span class="cmp-etq">Mostrar</span>
+        <button type="button" class="fpill active" data-nivel="todos">Todo</button>
+        <button type="button" class="fpill" data-nivel="mayor0">Con exceso</button>
+        <button type="button" class="fpill" data-nivel="pasa">≥ 5 %</button>
+        <button type="button" class="fpill" data-nivel="alto">≥ 10 %</button>
+        <button type="button" class="fpill" data-nivel="sin">Sin teórico</button>
+    </div>
+</div>
+
+<div class="cmp-leyenda">
+    <span><b>% Exceso</b> = (consumo − teórico) ÷ teórico. Teórico = lotes teóricos × cantidad en MASTER1.</span>
+    <span class="badge badge-pct bajo">por debajo</span>
+    <span class="badge badge-pct verde">&lt; 5 %</span>
+    <span class="badge badge-pct amber">5 – 10 %</span>
+    <span class="badge badge-pct naranja">≥ 10 %</span>
+</div>
+
+<div id="vista-ordenes">
+    <div id="lista-ordenes"></div>
+    <div class="cmp-pagi">
         <div class="pagi-tam" style="display:flex; align-items:center; gap:4px;">
-            <span class="cell-2" style="margin-right:4px;">Por página:</span>
+            <span class="cell-2" style="margin-right:4px;">Órdenes por página:</span>
             <button type="button" class="fpill active" data-tam="10">10</button>
             <button type="button" class="fpill" data-tam="20">20</button>
             <button type="button" class="fpill" data-tam="50">50</button>
-            <button type="button" class="fpill" data-tam="100">100</button>
         </div>
-        <div class="pagi-nav" style="display:flex; align-items:center; gap:10px;">
+        <div style="display:flex; align-items:center; gap:10px;">
             <button type="button" class="btn btn-ghost" id="pagi-prev">Anterior</button>
             <span id="pagi-info" class="cell-2"></span>
             <button type="button" class="btn btn-ghost" id="pagi-next">Siguiente</button>
         </div>
     </div>
-{% endcall %}
+</div>
+
+<div id="vista-productos" hidden>
+    {% call ui.card('Consumo por producto en todas las órdenes del rango', 'El % es ponderado: Σ consumo ÷ Σ teórico de las órdenes que tienen teórico. «Órdenes» trae entre paréntesis cuántas tienen teórico. Clic en una fila para ver sus órdenes.', pad='0') %}
+        <div class="cmp-barra" style="padding:14px 17px 0;">
+            <div class="cmp-grupo" id="grupo-min">
+                <span class="cmp-etq">Mín. órdenes</span>
+                <button type="button" class="fpill" data-min="1">1</button>
+                <button type="button" class="fpill active" data-min="3">3</button>
+                <button type="button" class="fpill" data-min="5">5</button>
+                <button type="button" class="fpill" data-min="10">10</button>
+            </div>
+            <span class="cell-2" id="prod-info"></span>
+        </div>
+        <div class="tabla-wrap">
+            <table class="cmp-tabla" id="tabla-productos">
+                <thead><tr>
+                    <th class="th-sort" data-col="cod">Código<span class="th-arrow"></span></th>
+                    <th>Descripción</th>
+                    <th>Un.</th>
+                    <th class="num th-sort" data-col="ordenes">Órdenes<span class="th-arrow"></span></th>
+                    <th class="num th-sort" data-col="pctPasa">Se pasa<span class="th-arrow"></span></th>
+                    <th class="num">Consumo</th>
+                    <th class="num">Teórico</th>
+                    <th class="num th-sort" data-col="dif">Diferencia<span class="th-arrow"></span></th>
+                    <th class="num th-sort" data-col="pct">% Exceso<span class="th-arrow"></span></th>
+                </tr></thead>
+                <tbody id="tbody-productos"></tbody>
+            </table>
+        </div>
+    {% endcall %}
+</div>
 
 {% endif %}
 {% endblock %}
 
 {% block scripts %}
 {{ super() }}
+{# Solo hay datos cuando la consulta funcionó y trajo órdenes. En error la vista
+   no pasa `ordenes_data` (serializarlo rompía la página con un TypeError que
+   ocultaba el mensaje real). Mismo criterio que ordenes_resultado.html. #}
+{% if not error and ordenes|length > 0 %}
 <script>
-    const ORDENES_DATA = {{ ordenes_data | tojson }};
+(function () {
+    // Dataset ya calculado por el backend (ordenes/consultas.py,
+    // _comparativo_por_orden): una entrada por OP, con sus componentes
+    // agrupados por código. NO se recalcula teórico ni % aquí -- solo se
+    // agrega, filtra y muestra.
+    const ORDENES = {{ ordenes_data | tojson }};
 
-    // Mismas etiquetas que COLUMN_LABELS (ordenes/presentacion.py) + las 2
-    // columnas de Kardex que ahí se muestran literales (VMP, DES) -- ver
-    // ordenes_resultado.html para el precedente de paridad Python/JS.
-    const ETIQUETAS = {
-        OP: 'Orden', COD: 'Código', CANTP: 'Cant. Programada', CANTE: 'Cant. Entregada',
-        CANTM: 'Cant. Merma', NOM: 'Nombre', CMP: 'Componente', FECHA_I: 'Fecha Inicio',
-        FECHA_T: 'Fecha Término', NOTA: 'Nota', CANT: 'Cantidad', DOC: 'Documento',
-        LOTE: 'Lote', CANT1: 'Cantidad 1', VENCE: 'Vencimiento', OP_OC: 'Orden',
-        VMP: 'VMP', DES: 'DES',
-        // Nombre del componente (JOIN contra MAESTRO, misma base Factory) +
-        // consumo teórico vs real (MASTER/MASTER1, EMP001_PROD) -- ver PENDIENTES.md.
-        NOMBRE_COMPONENTE: 'Descripción del código', CONSUMO_TEORICO: 'Consumo teórico',
-        PCT_EXCEDENTE: '% Excedente',
-        // Centro de costos (CEN, columna CHAR(4) en OP) -- pedido explícito
-        // de negocio, ver PENDIENTES.md.
-        CEN: 'CEN',
-    };
-    const CABECERA_ORDEN = ['OP', 'COD', 'CANTP', 'CANTE', 'CANTM', 'NOM', 'CMP', 'FECHA_I', 'FECHA_T', 'NOTA', 'CEN'];
-    const CHEV = '<span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 6l6 6-6 6"/></svg></span>';
+    // Escala del % de exceso = la misma del resto de la app: < 5 verde,
+    // 5-10 ámbar, >= 10 naranja. "Se pasa" = >= 5 % (fin de la zona verde).
+    const UMBRAL_PASA = 5;
+    const UMBRAL_ALTO = 10;
 
-    function escapeHtml(s) {
-        return String(s).replace(/[&<>"']/g, function (c) {
+    const FMT = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 3 });
+    const FMT_PCT = new Intl.NumberFormat('es-CO', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+
+    function esc(s) {
+        return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) {
             return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
         });
     }
-    function celda(v) { return (v === null || v === undefined || v === '') ? '—' : escapeHtml(v); }
-
+    function num(v) { return (v === null || v === undefined) ? '—' : FMT.format(v); }
     function normaliza(s) {
         return (s || '').toString().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
     }
-    ORDENES_DATA.forEach(function (o) {
-        o._texto = normaliza(o.OP + ' ' + (o.COD || '') + ' ' + (o.NOM || ''));
+
+    // ---- Texto de búsqueda precalculado (una vez) ----
+    ORDENES.forEach(function (o) {
+        o._t = normaliza(o.OP + ' ' + o.COD + ' ' + o.NOM + ' ' + (o.CEN || ''));
+        o.comps.forEach(function (c) { c._t = normaliza(c.cod + ' ' + c.nombre); });
     });
 
-    // --- Filtro en vivo + paginación por escala (10/20/50/100) -- todo en
-    // cliente, ORDENES_DATA ya está completo en memoria (el listado es una
-    // sola consulta liviana; el detalle de cada orden sigue cargándose
-    // aparte, bajo demanda, al expandir). ---
-    let filtrados = ORDENES_DATA;
-    let paginaActual = 1;
-    let tamanoPagina = 10;
+    const estado = { q: '', nivel: 'todos', vista: 'ordenes', pagina: 1, tam: 10, minOrd: 3,
+                     sort: { col: 'pct', dir: -1 } };
+    let visibles = [];
 
-    function totalPaginas() {
-        return Math.max(1, Math.ceil(filtrados.length / tamanoPagina));
+    // ---- % de exceso: nivel y badge ----
+    function nivelPct(v) {
+        if (v < 0) return 'bajo';
+        if (v < UMBRAL_PASA) return 'verde';
+        if (v < UMBRAL_ALTO) return 'amber';
+        return 'naranja';
+    }
+    function badgePct(pct, consumo) {
+        if (pct === null || pct === undefined) {
+            return consumo > 0 ? '<span class="badge sin-teorico">Sin teórico</span>' : '<span class="cell-2">—</span>';
+        }
+        return '<span class="badge badge-pct ' + nivelPct(pct) + '">' + FMT_PCT.format(pct) + ' %</span>';
+    }
+    function difHtml(dif) {
+        if (dif === null || dif === undefined) return '<td class="num dif">—</td>';
+        const cls = dif > 0 ? 'pos' : (dif < 0 ? 'neg' : '');
+        return '<td class="num dif ' + cls + '">' + (dif > 0 ? '+' : '') + num(dif) + '</td>';
     }
 
-    function filaHtml(o) {
-        const cabItems = CABECERA_ORDEN.map(function (k) {
-            return '<div class="campo"><span class="label">' + escapeHtml(ETIQUETAS[k] || k)
-                + '</span><span class="value">' + celda(o[k]) + '</span></div>';
-        }).join('');
-        return '<tr class="acc-row" data-op="' + o.OP + '">'
-            + '<td>' + CHEV + '<span class="mono">' + o.OP + '</span></td>'
-            + '<td class="mono">' + celda(o.COD) + '</td>'
-            + '<td>' + celda(o.NOM) + '</td>'
-            + '<td class="num mono">' + celda(o.CANTE) + '</td>'
-            + '<td class="mono">' + celda(o.FECHA_I) + '</td>'
-            + '<td class="mono">' + celda(o.FECHA_T) + '</td>'
-            + '</tr>'
-            + '<tr class="acc-detail" hidden><td colspan="6"><div class="acc-inner">'
-            + '<div class="sec-label">Cabecera</div>'
-            + '<div class="cabecera-grid caja-cabecera">' + cabItems + '</div>'
-            + '<div class="sec-label sec-label-detalle">Detalle real (op1, sin condiciones)</div>'
-            + '<div class="detalle-crudo" data-cargado="0"><p class="muted">Cargando…</p></div>'
-            + '</div></td></tr>';
+    // ---- Filtros (búsqueda + nivel) sobre COMPONENTES de cada orden ----
+    // Búsqueda: si coincide con la orden (OP, producto, CEN) se muestran todos
+    // sus componentes; si solo coincide con algún componente (código/nombre),
+    // se muestran solo esos. El filtro de nivel se aplica después.
+    function nivelOk(c) {
+        switch (estado.nivel) {
+            case 'mayor0': return c.pct !== null && c.pct > 0;
+            case 'pasa':   return c.pct !== null && c.pct >= UMBRAL_PASA;
+            case 'alto':   return c.pct !== null && c.pct >= UMBRAL_ALTO;
+            case 'sin':    return c.pct === null && c.consumo > 0;
+            default:       return true;
+        }
     }
-
-    function renderPagina() {
-        const totalPag = totalPaginas();
-        if (paginaActual > totalPag) paginaActual = totalPag;
-        const inicio = (paginaActual - 1) * tamanoPagina;
-        const pagina = filtrados.slice(inicio, inicio + tamanoPagina);
-
-        const tbody = document.getElementById('tbody-consumo');
-        tbody.innerHTML = pagina.length
-            ? pagina.map(filaHtml).join('')
-            : '<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">Sin órdenes que coincidan con la búsqueda.</td></tr>';
-
-        document.getElementById('pagi-info').textContent =
-            'Página ' + paginaActual + ' de ' + totalPag + ' · ' + filtrados.length + ' orden(es)';
-        document.getElementById('pagi-prev').disabled = paginaActual <= 1;
-        document.getElementById('pagi-next').disabled = paginaActual >= totalPag;
-    }
-
-    function aplicarFiltro() {
-        const q = normaliza(document.getElementById('buscar-consumo').value.trim());
-        filtrados = q === '' ? ORDENES_DATA : ORDENES_DATA.filter(function (o) {
-            return o._texto.indexOf(q) !== -1;
+    function calcularVisibles() {
+        const q = normaliza(estado.q.trim());
+        const res = [];
+        ORDENES.forEach(function (o) {
+            let comps = o.comps;
+            if (q && o._t.indexOf(q) === -1) {
+                comps = comps.filter(function (c) { return c._t.indexOf(q) !== -1; });
+            }
+            if (estado.nivel !== 'todos') comps = comps.filter(nivelOk);
+            if (comps.length) res.push({ o: o, comps: comps });
         });
-        paginaActual = 1;
-        renderPagina();
+        visibles = res;
     }
 
-    document.getElementById('buscar-consumo').addEventListener('input', aplicarFiltro);
-
-    document.querySelectorAll('.pagi-tam .fpill').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-            tamanoPagina = parseInt(btn.dataset.tam, 10);
-            document.querySelectorAll('.pagi-tam .fpill').forEach(function (b) {
-                b.classList.toggle('active', b === btn);
+    // ---- KPIs (conteos: no se suman cantidades de unidades distintas) ----
+    function pintarKpis() {
+        let nComps = 0, conTeorico = 0, pasan = 0, sinTeorico = 0;
+        visibles.forEach(function (x) {
+            x.comps.forEach(function (c) {
+                nComps++;
+                if (c.pct !== null) {
+                    conTeorico++;
+                    if (c.pct >= UMBRAL_PASA) pasan++;
+                } else if (c.consumo > 0) {
+                    sinTeorico++;
+                }
             });
-            paginaActual = 1;
-            renderPagina();
+        });
+        const set = function (id, val, sub) {
+            document.querySelector('#' + id + ' .val').textContent = val;
+            document.getElementById(id + '-sub').textContent = sub;
+        };
+        set('kpi-ordenes', FMT.format(visibles.length), 'de ' + FMT.format(ORDENES.length) + ' en el rango');
+        set('kpi-comps', FMT.format(nComps), FMT.format(conTeorico) + ' con teórico para comparar');
+        set('kpi-pasa', FMT.format(pasan),
+            conTeorico ? FMT_PCT.format(pasan / conTeorico * 100) + ' % de los que tienen teórico (≥ ' + UMBRAL_PASA + ' %)' : '—');
+        set('kpi-sin', FMT.format(sinTeorico), 'consumidos sin teórico en MASTER1');
+        const val = document.querySelector('#kpi-pasa .val');
+        val.style.color = pasan > 0 ? 'var(--naranja-txt)' : '';
+    }
+
+    // ---- Vista "Por orden" ----
+    function compHtml(c) {
+        const multi = c.lotes.length > 1;
+        const lote = multi ? '<span class="lotes-chip">' + c.lotes.length + ' lotes</span>' : esc((c.lotes[0] && c.lotes[0].lote) || '—');
+        let h = '<tr' + (multi ? ' class="comp-multi"' : '') + '>'
+            + '<td class="cod">' + esc(c.cod) + '</td>'
+            + '<td>' + esc(c.nombre || '—') + '</td>'
+            + '<td class="un">' + esc(c.ud) + '</td>'
+            + '<td class="cell-2">' + lote + '</td>'
+            + '<td class="num"><b>' + num(c.consumo) + '</b></td>'
+            + '<td class="num">' + num(c.teorico) + '</td>'
+            + difHtml(c.dif)
+            + '<td class="num">' + badgePct(c.pct, c.consumo) + '</td></tr>';
+        if (multi) {
+            // Desglose: cada fila es UN lote del componente de arriba. Las celdas
+            // de código/descripción/teórico/% no se repiten (son del componente);
+            // se unen con colspan y se rotula de qué parte del total es cada lote.
+            c.lotes.forEach(function (l, i) {
+                const parte = c.consumo > 0 ? FMT_PCT.format(l.cant / c.consumo * 100) + ' % del consumo de ' : 'parte del consumo de ';
+                h += '<tr class="lote-fila' + (i === c.lotes.length - 1 ? ' fin-multi' : '') + '">'
+                    + '<td colspan="3" class="lote-tag"><span class="lote-flecha">↳</span> Lote ' + (i + 1) + ' de ' + c.lotes.length + '</td>'
+                    + '<td class="lote-n">' + esc(l.lote || '—') + '</td>'
+                    + '<td class="num">' + num(l.cant) + '</td>'
+                    + '<td colspan="3" class="lote-parte">' + parte + '<b>' + esc(c.cod) + '</b></td></tr>';
+            });
+        }
+        return h;
+    }
+    function ordenHtml(x) {
+        const o = x.o;
+        const pasan = x.comps.filter(function (c) { return c.pct !== null && c.pct >= UMBRAL_PASA; }).length;
+        const meta = []
+            .concat(o.CEN ? ['CEN <b>' + esc(o.CEN) + '</b>'] : [])
+            .concat(['Inicio <b>' + esc(o.FECHA_I || '—') + '</b> · Cierre <b>' + esc(o.FECHA_T || '—') + '</b>'])
+            .concat(['Entregada <b>' + num(o.CANTE) + '</b>'])
+            .concat(['Lotes teóricos <b>' + num(o.LOTES_TEORICOS) + '</b>'])
+            .concat([x.comps.length + ' componente(s)' + (pasan ? ' · <b style="color:var(--naranja-txt)">' + pasan + ' se pasan</b>' : '')]);
+        return '<div class="cmp-orden">'
+            + '<div class="cmp-head"><span class="op">OP ' + esc(o.OP) + '</span>'
+            + '<span class="prod"><span class="cod">' + esc(o.COD) + '</span>' + esc(o.NOM) + '</span>'
+            + '<div class="cmp-meta">' + meta.map(function (m) { return '<span>' + m + '</span>'; }).join('') + '</div></div>'
+            + '<div class="tabla-wrap"><table class="cmp-tabla"><thead><tr>'
+            + '<th>Código</th><th>Descripción</th><th>Un.</th><th>Lote</th>'
+            + '<th class="num">Consumo</th><th class="num">Teórico</th><th class="num">Diferencia</th><th class="num">% Exceso</th>'
+            + '</tr></thead><tbody>' + x.comps.map(compHtml).join('') + '</tbody></table></div></div>';
+    }
+    function totalPaginas() { return Math.max(1, Math.ceil(visibles.length / estado.tam)); }
+    function pintarOrdenes() {
+        const total = totalPaginas();
+        if (estado.pagina > total) estado.pagina = total;
+        const ini = (estado.pagina - 1) * estado.tam;
+        const pagina = visibles.slice(ini, ini + estado.tam);
+        document.getElementById('lista-ordenes').innerHTML = pagina.length
+            ? pagina.map(ordenHtml).join('')
+            : '<div class="card"><div class="muted cmp-vacio">Ninguna orden coincide con la búsqueda y el filtro actuales.</div></div>';
+        document.getElementById('pagi-info').textContent =
+            'Página ' + estado.pagina + ' de ' + total + ' · ' + visibles.length + ' orden(es)';
+        document.getElementById('pagi-prev').disabled = estado.pagina <= 1;
+        document.getElementById('pagi-next').disabled = estado.pagina >= total;
+    }
+
+    // ---- Vista "Por producto": agregado de todas las órdenes visibles ----
+    // % ponderado = Σ consumo / Σ teórico, SOLO sobre las órdenes que tienen
+    // teórico (mismo código = misma unidad en todas las órdenes, por eso aquí
+    // sí se puede sumar; entre códigos distintos no se suma nada).
+    function agregarProductos() {
+        const m = new Map();
+        visibles.forEach(function (x) {
+            x.comps.forEach(function (c) {
+                let p = m.get(c.cod);
+                if (!p) {
+                    p = { cod: c.cod, nombre: c.nombre, ud: c.ud, ordenes: 0, ordT: 0, pasa: 0, cons: 0, teo: 0 };
+                    m.set(c.cod, p);
+                }
+                p.ordenes++;
+                if (!p.nombre && c.nombre) p.nombre = c.nombre;
+                if (!p.ud && c.ud) p.ud = c.ud;
+                if (c.teorico !== null && c.teorico > 0) {
+                    p.ordT++;
+                    p.cons += c.consumo;
+                    p.teo += c.teorico;
+                    if (c.pct !== null && c.pct >= UMBRAL_PASA) p.pasa++;
+                }
+            });
+        });
+        const arr = Array.from(m.values());
+        arr.forEach(function (p) {
+            p.dif = p.ordT ? p.cons - p.teo : null;
+            p.pct = p.ordT && p.teo > 0 ? (p.cons - p.teo) / p.teo * 100 : null;
+            p.pctPasa = p.ordT ? p.pasa / p.ordT * 100 : null;
+        });
+        return arr;
+    }
+    function pintarProductos() {
+        const todos = agregarProductos();
+        const arr = todos.filter(function (p) { return p.ordenes >= estado.minOrd; });
+        const col = estado.sort.col, dir = estado.sort.dir;
+        arr.sort(function (a, b) {
+            const va = a[col], vb = b[col];
+            if (va === null || va === undefined) return (vb === null || vb === undefined) ? 0 : 1;   // sin dato siempre al final
+            if (vb === null || vb === undefined) return -1;
+            if (typeof va === 'string') return va.localeCompare(vb) * dir;
+            return (va - vb) * dir;
+        });
+        document.getElementById('prod-info').textContent =
+            arr.length + ' producto(s)' + (todos.length > arr.length ? ' · ' + (todos.length - arr.length) + ' con menos de ' + estado.minOrd + ' órdenes ocultos' : '');
+        document.getElementById('tbody-productos').innerHTML = arr.length ? arr.map(function (p) {
+            const pasa = p.ordT ? p.pasa + ' de ' + p.ordT + ' <span class="cell-2">(' + FMT.format(Math.round(p.pctPasa)) + ' %)</span>' : '—';
+            return '<tr class="prod-fila" data-cod="' + esc(p.cod) + '">'
+                + '<td class="cod">' + esc(p.cod) + '</td><td>' + esc(p.nombre || '—') + '</td><td class="un">' + esc(p.ud) + '</td>'
+                + '<td class="num">' + p.ordenes + (p.ordT < p.ordenes ? ' <span class="cell-2" title="Órdenes con teórico">(' + p.ordT + ')</span>' : '') + '</td>'
+                + '<td class="num">' + pasa + '</td>'
+                + '<td class="num">' + (p.ordT ? num(p.cons) : '—') + '</td>'
+                + '<td class="num">' + (p.ordT ? num(p.teo) : '—') + '</td>'
+                + difHtml(p.dif)
+                + '<td class="num">' + badgePct(p.pct, p.ordenes) + '</td></tr>';
+        }).join('') : '<tr><td colspan="9" class="muted cmp-vacio">Ningún producto cumple el filtro actual.</td></tr>';
+        document.querySelectorAll('#tabla-productos .th-sort').forEach(function (th) {
+            const f = th.querySelector('.th-arrow');
+            f.textContent = th.dataset.col === col ? (dir < 0 ? '▼' : '▲') : '';
+        });
+    }
+
+    // ---- Render general ----
+    function render() {
+        calcularVisibles();
+        pintarKpis();
+        if (estado.vista === 'ordenes') pintarOrdenes(); else pintarProductos();
+    }
+    function cambiarVista(v) {
+        estado.vista = v;
+        document.querySelectorAll('#tabs-vista .tab').forEach(function (t) { t.classList.toggle('active', t.dataset.vista === v); });
+        document.getElementById('vista-ordenes').hidden = v !== 'ordenes';
+        document.getElementById('vista-productos').hidden = v !== 'productos';
+        render();
+    }
+
+    document.getElementById('buscar').addEventListener('input', function (ev) {
+        estado.q = ev.target.value; estado.pagina = 1; render();
+    });
+    document.querySelectorAll('#grupo-nivel .fpill').forEach(function (b) {
+        b.addEventListener('click', function () {
+            estado.nivel = b.dataset.nivel; estado.pagina = 1;
+            document.querySelectorAll('#grupo-nivel .fpill').forEach(function (x) { x.classList.toggle('active', x === b); });
+            render();
+        });
+    });
+    document.querySelectorAll('#grupo-min .fpill').forEach(function (b) {
+        b.addEventListener('click', function () {
+            estado.minOrd = parseInt(b.dataset.min, 10);
+            document.querySelectorAll('#grupo-min .fpill').forEach(function (x) { x.classList.toggle('active', x === b); });
+            pintarProductos();
+        });
+    });
+    document.querySelectorAll('.pagi-tam .fpill').forEach(function (b) {
+        b.addEventListener('click', function () {
+            estado.tam = parseInt(b.dataset.tam, 10); estado.pagina = 1;
+            document.querySelectorAll('.pagi-tam .fpill').forEach(function (x) { x.classList.toggle('active', x === b); });
+            pintarOrdenes();
         });
     });
     document.getElementById('pagi-prev').addEventListener('click', function () {
-        if (paginaActual > 1) { paginaActual--; renderPagina(); }
+        if (estado.pagina > 1) { estado.pagina--; pintarOrdenes(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
     });
     document.getElementById('pagi-next').addEventListener('click', function () {
-        if (paginaActual < totalPaginas()) { paginaActual++; renderPagina(); }
+        if (estado.pagina < totalPaginas()) { estado.pagina++; pintarOrdenes(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+    });
+    document.querySelectorAll('#tabs-vista .tab').forEach(function (t) {
+        t.addEventListener('click', function () { cambiarVista(t.dataset.vista); });
+    });
+    // Orden de la tabla por producto: 1.er clic descendente (los más altos
+    // primero), 2.º ascendente; el código arranca ascendente.
+    document.querySelectorAll('#tabla-productos .th-sort').forEach(function (th) {
+        th.addEventListener('click', function () {
+            const col = th.dataset.col;
+            estado.sort = estado.sort.col === col
+                ? { col: col, dir: -estado.sort.dir }
+                : { col: col, dir: col === 'cod' ? 1 : -1 };
+            pintarProductos();
+        });
+    });
+    // Clic en un producto -> sus órdenes (misma búsqueda, vista "Por orden").
+    document.getElementById('tbody-productos').addEventListener('click', function (ev) {
+        const fila = ev.target.closest('.prod-fila');
+        if (!fila) return;
+        estado.q = fila.dataset.cod; estado.pagina = 1;
+        document.getElementById('buscar').value = estado.q;
+        cambiarVista('ordenes');
     });
 
-    renderPagina();
+    render();
 
-    // --- Exportar Excel: overlay "Generando archivo Excel…" mientras se
-    // arma el archivo. Como la descarga es un adjunto (Content-Disposition:
-    // attachment), el navegador NO navega a otra página -- no existe un
-    // 'pageshow' que avise que terminó (a diferencia del overlay de
-    // ordenes_consumo.html, que sí depende de la navegación al listado).
-    // Por eso el POST se hace por fetch(): el overlay se cierra justo
-    // cuando el archivo ya llegó (blob listo), y se dispara la descarga
-    // manualmente con un <a download> temporal.
+    // --- Exportar Excel: overlay mientras se arma el archivo. La descarga es
+    // un adjunto (no navega), por eso el POST va por fetch() y el overlay se
+    // cierra cuando el blob ya llegó. ---
     const formExportarExcel = document.getElementById('form-exportar-excel');
     const overlayExcel = document.getElementById('overlay-excel');
     if (formExportarExcel && overlayExcel) {
@@ -213,11 +449,7 @@
             const btn = formExportarExcel.querySelector('button[type="submit"]');
             overlayExcel.hidden = false;
             if (btn) btn.disabled = true;
-
-            fetch(formExportarExcel.action, {
-                method: 'POST',
-                body: new FormData(formExportarExcel),
-            })
+            fetch(formExportarExcel.action, { method: 'POST', body: new FormData(formExportarExcel) })
                 .then(function (resp) {
                     if (!resp.ok) throw new Error('Error al generar el Excel (' + resp.status + ')');
                     const disposicion = resp.headers.get('Content-Disposition') || '';
@@ -228,129 +460,15 @@
                 .then(function (r) {
                     const url = URL.createObjectURL(r.blob);
                     const a = document.createElement('a');
-                    a.href = url;
-                    a.download = r.nombre;
-                    document.body.appendChild(a);
-                    a.click();
-                    a.remove();
+                    a.href = url; a.download = r.nombre;
+                    document.body.appendChild(a); a.click(); a.remove();
                     URL.revokeObjectURL(url);
                 })
-                .catch(function () {
-                    alert('No se pudo generar el Excel. Intenta de nuevo.');
-                })
-                .finally(function () {
-                    overlayExcel.hidden = true;
-                    if (btn) btn.disabled = false;
-                });
+                .catch(function () { alert('No se pudo generar el Excel. Intenta de nuevo.'); })
+                .finally(function () { overlayExcel.hidden = true; if (btn) btn.disabled = false; });
         });
     }
-
-    // --- Acordeón + carga bajo demanda del detalle crudo (op1/Kardex) ---
-    // Delegado en document: funciona igual sobre filas creadas dinámicamente
-    // por renderPagina() (no hace falta re-cablear al cambiar de página).
-    const ETIQUETAS_DETALLE = ETIQUETAS;
-
-    function celdaDetalle(col, v, fila) {
-        if (col === 'PCT_EXCEDENTE' && v !== null && v !== undefined) {
-            return escapeHtml(v) + '%';
-        }
-        // "Cantidad" del ítem con mayor consumo real de un componente
-        // repartido en 2+ filas dentro de la misma orden: se muestra el
-        // TOTAL (ya es lo que se usó para calcular % Excedente) con el
-        // desglose de los sumandos debajo, en letra chica -- pedido
-        // explícito de negocio para que la suma se vea (caso real OP
-        // 466602 / "2B02006350": 11200 + 246, ver PENDIENTES.md). Las
-        // demás filas del grupo no traen SUMA_PRODUCTO_TOTAL -- se
-        // muestran igual que siempre.
-        if (col === 'CANT' && fila && fila.SUMA_PRODUCTO_TOTAL !== null && fila.SUMA_PRODUCTO_TOTAL !== undefined) {
-            var colorSuma = (fila.PCT_EXCEDENTE !== null && fila.PCT_EXCEDENTE !== undefined && fila.PCT_EXCEDENTE > 0)
-                ? 'var(--naranja-txt)' : 'var(--verde)';
-            var desglose = fila.SUMA_PRODUCTO_DESGLOSE.map(function (n) { return celda(n); }).join(' + ');
-            return celda(fila.SUMA_PRODUCTO_TOTAL)
-                + '<span class="suma-producto" style="color:' + colorSuma + ';">(' + desglose + ')</span>';
-        }
-        return celda(v);
-    }
-
-    // Columnas ocultas por fuente (solo presentacion -- se siguen pidiendo y
-    // recibiendo del backend igual, no se tocan las columnas de la consulta
-    // SQL). Documento/Componente/Vencimiento ocultas en AMBAS fuentes, para
-    // ahorrar espacio y dejar ver mejor las columnas nuevas de consumo
-    // teorico (op1 es la unica fuente donde CMP/VENCE existen realmente).
-    const COLUMNAS_OCULTAS = { op1: ['DOC', 'CMP', 'VENCE'], op1_farma: ['DOC', 'CMP', 'VENCE'] };
-
-    // Orden EXPLICITO de columnas del detalle -- no se deriva de
-    // Object.keys() para poder garantizar que "Descripción del código"
-    // quede pegada a "Código" (pedido de negocio: el código solo no se
-    // entendía, ver PENDIENTES.md), sin depender del orden en que el
-    // backend arma cada dict. OP_OC/OP son mutuamente excluyentes segun la
-    // fuente (kardex/op1); las demas se filtran por si no vienen en esta
-    // fila (`disponibles`) o estan ocultas (`COLUMNAS_OCULTAS`).
-    const ORDEN_COLUMNAS_DETALLE = [
-        'OP_OC', 'OP', 'COD', 'NOMBRE_COMPONENTE', 'CANT', 'CMP', 'DOC', 'LOTE',
-        'CANT1', 'VENCE', 'VMP', 'DES', 'CONSUMO_TEORICO', 'PCT_EXCEDENTE',
-    ];
-
-    function tablaDetalleHtml(filas, fuente) {
-        if (!filas.length) return '<p class="muted">Sin filas de detalle para esta orden.</p>';
-        const disponibles = new Set(Object.keys(filas[0]));
-        const ocultas = COLUMNAS_OCULTAS[fuente] || [];
-        const columnas = ORDEN_COLUMNAS_DETALLE.filter(function (c) {
-            return disponibles.has(c) && ocultas.indexOf(c) === -1;
-        });
-        const encabezados = columnas.map(function (c) { return '<th>' + escapeHtml(ETIQUETAS_DETALLE[c] || c) + '</th>'; }).join('');
-        const filasHtml = filas.map(function (f) {
-            return '<tr>' + columnas.map(function (c) { return '<td class="mono">' + celdaDetalle(c, f[c], f) + '</td>'; }).join('') + '</tr>';
-        }).join('');
-        return '<div class="tabla-wrap"><table><thead><tr>' + encabezados + '</tr></thead><tbody>' + filasHtml + '</tbody></table></div>';
-    }
-
-    function cargarDetalle(op, detalleFila) {
-        const cont = detalleFila.querySelector('.detalle-crudo');
-        if (!cont || cont.dataset.cargado === '1') return;
-        cont.dataset.cargado = '1';
-        fetch('/ordenes-consumo/ver/' + op)
-            .then(function (r) { return r.json(); })
-            .then(function (data) {
-                if (data.error) {
-                    cont.innerHTML = '<div class="alert alert-error">' + escapeHtml(data.error) + '</div>';
-                    cont.dataset.cargado = '0';
-                    return;
-                }
-                const fuenteTxt = data.fuente === 'kardex'
-                    ? 'Kardex' + (data.tabla_kardex ? ' (' + data.tabla_kardex + ')' : '')
-                    : 'op1';
-                cont.innerHTML = '<p class="muted">Fuente: ' + escapeHtml(fuenteTxt) + ' · ' + data.filas.length + ' fila(s)</p>'
-                    + tablaDetalleHtml(data.filas, data.fuente);
-
-                // "Lotes teoricos" (CANTE / LMIN de MASTER, EMP001_PROD) se
-                // agrega a la grilla de Cabecera solo cuando llega el
-                // detalle -- requiere una consulta aparte (ver
-                // _calcular_consumo_teorico), no esta disponible en
-                // ORDENES_DATA (dataset liviano del listado inicial).
-                const grid = detalleFila.querySelector('.cabecera-grid');
-                if (grid) {
-                    const valorLotes = (data.lotes_teoricos === null || data.lotes_teoricos === undefined)
-                        ? '—' + (data.motivo_lotes ? ' (' + escapeHtml(data.motivo_lotes) + ')' : '')
-                        : escapeHtml(data.lotes_teoricos);
-                    grid.insertAdjacentHTML('beforeend',
-                        '<div class="campo"><span class="label">Lotes teóricos</span><span class="value">' + valorLotes + '</span></div>');
-                }
-            })
-            .catch(function () {
-                cont.innerHTML = '<div class="alert alert-error">No se pudo cargar el detalle. Intenta de nuevo.</div>';
-                cont.dataset.cargado = '0';
-            });
-    }
-
-    document.addEventListener('click', function (ev) {
-        const row = ev.target.closest('.acc-row');
-        if (!row) return;
-        const detalle = row.nextElementSibling;
-        if (!detalle || !detalle.classList.contains('acc-detail')) return;
-        const abierto = row.classList.toggle('open');
-        detalle.hidden = !abierto;
-        if (abierto) cargarDetalle(row.dataset.op, detalle);
-    });
+})();
 </script>
+{% endif %}
 {% endblock %}
