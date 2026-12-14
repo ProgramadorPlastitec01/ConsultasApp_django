@@ -53,7 +53,21 @@ from jinja2 import Environment, Undefined
 
 def url_for(endpoint, **valores):
     if endpoint == "static":
-        return django_static(valores.get("filename", ""))
+        nombre = valores.get("filename", "")
+        url = django_static(nombre)
+        # Cache-busting: ?v=<fecha de modificación>. Sin esto el navegador
+        # sigue usando un styles.css/JS viejo tras un cambio de diseño (la
+        # pantalla se ve "sin estilos" hasta forzar Ctrl+F5). Si el archivo no
+        # se encuentra, se devuelve la URL tal cual.
+        try:
+            from django.contrib.staticfiles import finders
+            ruta = finders.find(nombre)
+            if isinstance(ruta, str):
+                import os
+                url += "?v=%d" % int(os.path.getmtime(ruta))
+        except Exception:
+            pass
+        return url
     try:
         return reverse(endpoint, kwargs=valores or None)
     except NoReverseMatch:

@@ -68,7 +68,7 @@ KARDEX_COLUMNAS = "OP_OC, COD, CANT, VMP, DOC, LOTE, DES"
 # tabla obligatorios porque MAESTRO también tiene una columna `COD`
 # (ambigüedad en el JOIN si no se califican).
 DETALLE_COLUMNAS_CON_NOMBRE = (
-    "o.OP, o.COD, o.CANT, o.CMP, o.DOC, o.LOTE, o.CANT1, o.VENCE, "
+    "o.OP, o.COD, o.CANT, o.CMP, o.DOC, o.LOTE, o.CANT1, o.VENCE, o.UD, "
     "MAESTRO.NOM AS NOMBRE_COMPONENTE"
 )
 # Fuente del detalle de "Consumo de ordenes" para las ordenes farmaceuticas
@@ -683,6 +683,105 @@ def _completar_suma_producto_unicos(filas_export):
             unico = registros[0]
             unico["SUMA_PRODUCTO_TOTAL"] = _consumo_real_fila(
                 unico["detalle"], unico["fuente"])
+
+
+# Rango maximo (dias) del comparativo en PANTALLA. Un mes completo tarda ~9 s
+# (nov-2026: 2.363 ordenes, 14.098 filas) y el tiempo crece lineal; el
+# servidor (gunicorn) corta peticiones largas, asi que se acota. No aplica al
+# Excel, que conserva su comportamiento.
+MAX_DIAS_COMPARATIVO = 62
+
+
+def _validar_dias_maximos(form, max_dias=MAX_DIAS_COMPARATIVO):
+    """Lanza ValueError si el rango de fechas supera `max_dias` dias.
+    Reutiliza las validaciones de `_construir_filtro_fechas` (obligatorias,
+    formato, desde <= hasta)."""
+    _, _, filtro = _construir_filtro_fechas(form)
+    desde = datetime.strptime(filtro["fecha_desde"], "%Y-%m-%d").date()
+    hasta = datetime.strptime(filtro["fecha_hasta"], "%Y-%m-%d").date()
+    dias = (hasta - desde).days + 1
+    if dias > max_dias:
+        raise ValueError(
+            f"El rango es de {dias} días y el máximo en pantalla es {max_dias}. "
+            "Acórtalo (el Excel sí admite rangos más largos).")
+
+
+def _comparativo_por_orden(filas_export):
+    """
+    Dataset del comparativo "consumo real vs teorico" (modulo "Consumo de
+    ordenes", ver PENDIENTES.md): una entrada por OP con sus componentes ya
+    agrupados por CODIGO. Parte de `_consultar_consumo_completo` (una fila por
+    OP + codigo + lote, ya con CONSUMO_TEORICO/PCT_EXCEDENTE) y NO recalcula
+    el teorico ni el %: usa los de esa funcion, asi pantalla y Excel nunca
+    discrepan.
+
+    Por componente: `consumo` = suma del consumo real de sus lotes (mismo
+    `_consumo_real_fila` del resto del modulo), `lotes` = [{lote, cant}],
+    `teorico`/`pct` tal cual los calculo `_anexar_consumo_teorico_lote` (None
+    si no hay teorico: sin fila en MASTER1, consumo <= 0 o sin lotes
+    teoricos), `dif` = consumo - teorico (None sin teorico) y `ud` = unidad
+    (op1.UD, vacia si Factory no la trae).
+
+    Se omite el codigo vacio y la fila del propio producto de la OP (no es un
+    componente consumido), mismo criterio que el consumo teorico. No se
+    calcula NINGUN total entre componentes: unidades distintas (kg, m, UN...)
+    no se pueden sumar. Los JSON-safe: todo float/str/None (pyodbc devuelve
+    Decimal y `|tojson` de Jinja no lo serializa).
+    """
+    def _num(v):
+        return float(v) if v is not None else None
+
+    def _fecha(v):
+        return v.strftime("%Y-%m-%d") if v is not None else None
+
+    ordenes = {}
+    for r in filas_export:
+        cab, det = r["cabecera"], r["detalle"]
+        op = cab["OP"]
+        cod_op = str(cab.get("COD") or "").strip()
+        cod = str(det.get("COD") or "").strip()
+        if op not in ordenes:
+            ordenes[op] = {
+                "OP": op,
+                "COD": cod_op,
+                "NOM": (str(cab.get("NOM") or "")).strip(),
+                "CEN": cab.get("CEN"),
+                "CANTP": _num(cab.get("CANTP")),
+                "CANTE": _num(cab.get("CANTE")),
+                "FECHA_I": _fecha(cab.get("FECHA_I")),
+                "FECHA_T": _fecha(cab.get("FECHA_T")),
+                "LOTES_TEORICOS": _num(cab.get("LOTES_TEORICOS")),
+                "comps": {},
+            }
+        if not cod or cod == cod_op:
+            continue
+        comps = ordenes[op]["comps"]
+        if cod not in comps:
+            comps[cod] = {
+                "cod": cod,
+                "nombre": (str(det.get("NOMBRE_COMPONENTE") or "")).strip(),
+                "ud": (str(det.get("UD") or "")).strip(),
+                "lotes": [],
+                "consumo": 0.0,
+                "teorico": _num(r.get("CONSUMO_TEORICO")),
+                "pct": _num(r.get("PCT_EXCEDENTE")),
+            }
+        valor = _consumo_real_fila(det, r["fuente"])
+        comp = comps[cod]
+        comp["lotes"].append({"lote": (str(det.get("LOTE") or "")).strip(), "cant": valor})
+        comp["consumo"] += valor
+
+    resultado = []
+    for o in ordenes.values():
+        lista = list(o["comps"].values())
+        if not lista:
+            continue
+        for c in lista:
+            c["consumo"] = round(c["consumo"], 4)
+            c["dif"] = round(c["consumo"] - c["teorico"], 4) if c["teorico"] is not None else None
+        o["comps"] = lista
+        resultado.append(o)
+    return resultado
 
 
 def _consultar_master(cursor, cod):

@@ -26,13 +26,14 @@ crudo (op1 o Kardex, decidido con el mismo criterio que el calculo mediante
 `_regla_desperdicio`, pero mostrando TODO sin condiciones) se trae bajo
 demanda por AJAX al expandir cada orden (`ordenes_consumo_ver`, JSON).
 
-`ordenes_consumo_consultar` NO renderiza las filas en el HTML (a diferencia
-de `ordenes_produccion_consultar`): embebe las cabeceras como JSON
-(`_consumo_data_json`, `ordenes_data`) y el filtro en vivo/contador de
-producto mas frecuente/paginacion por tamano (10/20/50/100) los arma JS en
-el cliente (`ordenes_consumo_resultado.html`) -- evita repetir en HTML el
-patron de pagina pesada ya detectado con miles de ordenes sin filtro de
-producto (ver PENDIENTES.md).
+`ordenes_consumo_consultar`: comparativo "consumo real vs teorico" de todas
+las ordenes del rango (max. `MAX_DIAS_COMPARATIVO` dias). Trae el detalle
+completo de una vez (misma consulta en lotes del Excel, ya con teorico y %
+de exceso), lo agrupa por orden y componente (`_comparativo_por_orden`) y lo
+embebe como JSON (`ordenes_data`); los KPIs, el filtro, la vista "Por
+orden"/"Por producto" y la paginacion los arma JS en el cliente
+(`ordenes_consumo_resultado.html`). `ordenes_consumo_ver` (detalle crudo de
+UNA orden, JSON) ya no la usa esa pantalla; se conserva como endpoint.
 """
 import traceback
 from datetime import datetime
@@ -46,17 +47,17 @@ from cuentas.decorators import login_required
 from productos_uso.models import UsoProducto
 
 from .consultas import (
-    _consultar_cabeceras_rango,
+    _comparativo_por_orden,
     _consultar_consumo_completo,
     _consultar_ordenes,
     _detalle_crudo_orden,
     _extraer_filtro,
+    _validar_dias_maximos,
 )
 from .exportacion import _generar_excel, _generar_excel_consumo, _generar_pdf
 from .presentacion import (
     MIN_ORDENES_KPI,
     _analizar_ordenes,
-    _consumo_data_json,
     _ordenes_data_json,
     _resumen_ordenes,
 )
@@ -212,11 +213,14 @@ def ordenes_consumo(request):
 
 @login_required
 def ordenes_consumo_consultar(request):
-    """Lista las cabeceras de CUALQUIER orden en el rango de fechas, sin
-    detalle ni cálculo (el detalle se pide aparte al expandir, ver
-    `ordenes_consumo_ver`)."""
+    """Comparativo "consumo real vs teórico" de TODAS las órdenes del rango
+    (ver `_comparativo_por_orden`). Una sola consulta en lotes (la misma del
+    Excel): el dataset completo viaja como JSON y el filtrado, la vista "Por
+    orden"/"Por producto" y la paginación las arma JS en el cliente. Rango
+    acotado a `MAX_DIAS_COMPARATIVO` días."""
     try:
-        cabeceras, filtro = _consultar_cabeceras_rango(request.POST)
+        _validar_dias_maximos(request.POST)
+        filas_export, filtro = _consultar_consumo_completo(request.POST)
     except ValueError as exc:
         return render(request, "ordenes_consumo_resultado.html",
                        {"error": str(exc), "ordenes": []}, status=400)
@@ -227,10 +231,11 @@ def ordenes_consumo_consultar(request):
             "ordenes": [],
         }, status=500)
 
+    ordenes = _comparativo_por_orden(filas_export)
     return render(request, "ordenes_consumo_resultado.html", {
         "error": None,
-        "ordenes": cabeceras,
-        "ordenes_data": _consumo_data_json(cabeceras),
+        "ordenes": ordenes,
+        "ordenes_data": ordenes,
         "filtro": filtro,
     })
 

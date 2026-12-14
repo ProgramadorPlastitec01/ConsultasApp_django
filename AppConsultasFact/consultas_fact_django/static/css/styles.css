@@ -824,3 +824,57 @@ table.sub tbody tr:hover { background: var(--primario-suave); }
 @media (max-width: 520px) {
     .kpis { grid-template-columns: 1fr; }
 }
+
+/* =========================================================================
+   COMPARATIVO DE CONSUMO (Consumo de órdenes): consumo real vs teórico.
+   Solo referencia los tokens de :root. El % usa la escala existente
+   (verde <5 · ámbar 5-10 · naranja >=10); "por debajo del teórico" (% < 0)
+   usa el teal de resultado calculado, para no leerse como "bajo desperdicio".
+   ========================================================================= */
+.cmp-barra { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-bottom: var(--s-3); }
+.cmp-barra .buscador { margin-bottom: 0; flex: 1 1 260px; }
+.cmp-barra .fpills { margin-bottom: 0; }
+.cmp-grupo { display: flex; align-items: center; gap: 4px; }
+.cmp-grupo .cmp-etq { font-size: 11px; text-transform: uppercase; letter-spacing: .4px; color: var(--texto-3); font-weight: 600; margin-right: 4px; }
+.cmp-leyenda { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: 11.5px; color: var(--texto-3); margin-bottom: var(--s-3); }
+.cmp-leyenda .badge { font-size: 10.5px; padding: 2px 8px; }
+
+.cmp-orden { background: var(--superficie); border: 1px solid var(--borde); border-radius: var(--r); box-shadow: var(--sombra); margin-bottom: var(--s-3); overflow: hidden; }
+.cmp-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; padding: 10px 16px; background: var(--fondo); border-bottom: 1px solid var(--borde); }
+.cmp-head .op { font-size: 14px; font-weight: 800; letter-spacing: -.2px; font-variant-numeric: tabular-nums; }
+.cmp-head .prod { font-size: 13px; color: var(--texto); }
+.cmp-head .prod .cod { color: var(--texto-3); margin-right: 4px; font-variant-numeric: tabular-nums; }
+.cmp-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 12px; color: var(--texto-2); margin-left: auto; }
+.cmp-meta b { color: var(--texto); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.cmp-tabla thead th { padding: 7px 14px; }
+.cmp-tabla tbody td { padding: 7px 14px; font-variant-numeric: tabular-nums; }
+.cmp-tabla td { white-space: nowrap; }
+.cmp-tabla td:nth-child(2) { white-space: normal; }   /* la descripción sí puede partirse */
+.cmp-tabla td.cod { font-weight: 600; }
+.cmp-tabla td.un { color: var(--texto-3); font-size: 12px; }
+.cmp-tabla td.dif.pos { color: var(--naranja-txt); }
+.cmp-tabla td.dif.neg { color: var(--teal-texto); }
+/* Componente con varios lotes: el grupo (fila del componente + una fila por lote)
+   se ve como un bloque unido — fondo suave y barra índigo a la izquierda — para
+   que quede claro que las filas de abajo son el desglose de la de arriba. */
+.cmp-tabla tr.comp-multi td, .cmp-tabla tr.lote-fila td { background: var(--primario-suave); }
+.cmp-tabla tr.comp-multi td:first-child, .cmp-tabla tr.lote-fila td:first-child { box-shadow: inset 3px 0 0 var(--primario); }
+.cmp-tabla tr.comp-multi td { border-bottom: none; }
+.cmp-tabla .lotes-chip { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--superficie); border: 1px solid var(--primario); color: var(--primario-oscuro, var(--primario)); font-size: 11px; font-weight: 700; }
+.cmp-tabla tr.lote-fila td { color: var(--texto-2); font-size: 12px; padding-top: 3px; padding-bottom: 3px; border-bottom: none; }
+.cmp-tabla tr.lote-fila td.lote-tag { color: var(--texto-3); padding-left: 28px; }
+.cmp-tabla tr.lote-fila .lote-flecha { color: var(--primario); font-weight: 700; margin-right: 2px; }
+.cmp-tabla tr.lote-fila td.lote-n { font-weight: 600; color: var(--texto); white-space: nowrap; }
+.cmp-tabla tr.lote-fila td.lote-parte { color: var(--texto-3); }
+.cmp-tabla tr.lote-fila td.lote-parte b { color: var(--texto-2); font-weight: 600; }
+.cmp-tabla tr.fin-multi td { border-bottom: 1px solid var(--borde); padding-bottom: 6px; }
+.cmp-tabla tr.lote-fila:hover td, .cmp-tabla tr.comp-multi:hover td { background: var(--primario-suave); }
+.badge.bajo { background: var(--teal-suave); color: var(--teal-texto); }
+.badge.sin-teorico { background: var(--fondo); color: var(--texto-3); border: 1px solid var(--borde); font-weight: 500; }
+tr.prod-fila { cursor: pointer; }
+tr.prod-fila:hover { background: var(--primario-suave); }
+.cmp-vacio { text-align: center; padding: 28px; }
+.cmp-pagi { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: var(--s-3) 0; }
+.kpis.kpis-cmp .kpi .val { font-size: 26px; }
+@media (max-width: 900px) { .kpis.kpis-cmp { grid-template-columns: repeat(2, 1fr); } }

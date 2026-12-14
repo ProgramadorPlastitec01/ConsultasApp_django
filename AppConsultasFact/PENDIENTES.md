@@ -1854,6 +1854,47 @@ código vacío y la fila del propio producto de la OP. Validado (Excel 25–30-n
 más cambió. Quedan 3 grupos repetidos sin total porque su % Excedente no se
 pudo calcular (regla original de `_marcar_suma_producto`).
 
+### REDISEÑO — "Consumo de órdenes" como comparativo consumo vs teórico (14-dic-2026, rama `develop`)
+
+**Pedido:** la pantalla anterior (lista + acordeón de una orden a la vez) no
+sirve para analizar. Objetivo: revisión **masiva** de consumo real vs teórico
+(MASTER/MASTER1) y exceso, para detectar teóricos mal definidos ("siempre se
+pasa") o consumos a reducir. Antes se hacía a mano con el Excel y "Suma producto".
+
+**Qué hay ahora** (`ordenes_consumo_resultado.html`, reescrita):
+- **KPIs en conteos** (órdenes, componentes, los que se pasan ≥ 5 %, sin teórico):
+  NO se suman cantidades entre componentes (unidades distintas: kg, m, m², UN).
+- **Pestaña "Por orden":** cabecera compacta (OP, producto, CEN, fechas,
+  entregada, lotes teóricos) y la tabla de componentes (consumo total, teórico,
+  diferencia, % exceso; los lotes se ven como sub-filas cuando hay más de uno).
+- **Pestaña "Por producto":** agregado de todas las órdenes del rango; % **ponderado**
+  Σ consumo ÷ Σ teórico (mismo código = misma unidad), cuántas órdenes se pasan,
+  orden por columna, mínimo de órdenes (1/3/5/10, por defecto 3) y clic en una
+  fila para ver sus órdenes.
+- **Filtros:** búsqueda (OP, producto, CEN, código/nombre de componente) y
+  nivel (Con exceso / ≥ 5 % / ≥ 10 % / Sin teórico). Escala de color de la app
+  (verde < 5, ámbar 5-10, naranja ≥ 10); % < 0 usa el teal ("por debajo").
+
+**Backend:** `_comparativo_por_orden` (`ordenes/consultas.py`) agrupa la salida de
+`_consultar_consumo_completo` (misma del Excel: no recalcula teórico ni %, así que
+pantalla y Excel no discrepan). `op1.UD` se agrega al detalle (unidad). La vista
+`ordenes_consumo_consultar` embebe el dataset como JSON y JS hace el resto.
+Excel, `ordenes_consumo_ver` y el cálculo de desperdicio no cambiaron.
+
+**Límites conocidos:**
+- Rango máximo **62 días** en pantalla (`MAX_DIAS_COMPARATIVO`): un mes = 2.363 órdenes,
+  ~3 MB de JSON, 5-9 s. El Excel no tiene tope. El filtro es por FECHA_I.
+- Se omiten las órdenes sin ningún ítem de detalle (igual que el Excel).
+- Solo se ven componentes que tienen fila en op1: un componente del BOM (MASTER1)
+  que **no** se consumió no aparece, y el teórico de un componente con consumo 0
+  no se calcula (se muestra "—"). Posible mejora.
+- Fix incluido: en las rutas de error la plantilla ya no serializa `ordenes_data`
+  (antes un `TypeError` ocultaba el error real, p. ej. Factory sin conexión).
+
+**Hallazgo que la pantalla ya deja ver (nov-2026, 27-nov):** `6A040110_E` (bolsas) se
+pasa ≈ 100 % en 12 de 12 órdenes, y los tubos `2A040…` ≈ 147-150 % en todas;
+sospecha: teórico/factor de unidad en MASTER1. Pendiente de validar con producción.
+
 ### PENDIENTE — `MASTER1` con `CANT` ambiguo para el mismo par (hallazgo 07-oct-2026)
 
 Encontrado al revisar la parte de "una sola fila con el dato de MASTER".
